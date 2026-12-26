@@ -59,3 +59,78 @@ firmware, GPU driver, OS.
 - Test tray clicks: single left click opens the flyout bottom-right of the work area (8 px margin), double click opens the main window, right click shows Show quick panel toggle + Quit (toggle persisted in registry `TrayMiniLayout`); with the toggle off, left click does nothing.
 - Test the compact panel: Brightness/Contrast sliders update values, Reset brightness & contrast enters inline Yes/No confirmation (No/Escape cancels; Yes sets both hardware sliders to 50), Refresh/Open rows work, Escape/click-outside closes it, single tray click never opens the main window while hidden or minimized, and the scroll path works on short screens.
 - Clean up any temporary test files; never leave personal paths in code/docs.
+
+## Agent-driven Windows UI QA (elevated end-to-end, always)
+
+Follow the global canonical method (`Agent-driven Windows UI QA` in the
+user-level AGENTS.md) in every test situation. LightMonitor
+profile: captures/clicks on the elevated QA instance are
+same-integrity direct — from medium integrity, clicks on elevated windows
+would be dropped by UIPI. Hardware
+DDC/CI effects that cannot be exercised are declared `BLOCKED`/`not covered`,
+never implied.
+
+LightMonitor specifics (from source):
+
+- **Identities**: main window class `LightMonitorWindow`, title
+  `LightMonitor - <monitor name>`; tray flyout class `LightMonitorTrayFlyout`,
+  title `LightMonitor`, `WS_POPUP`/`WS_EX_TOOLWINDOW`, 324 logical px wide;
+  installer class `LightMonitor.Setup`. Single UI instance via
+  `Local\LightMonitor.UI`; color helper via `Local\LightMonitor.ColorService`.
+- **Launch states**: plain launch and `--minimized` start hidden in the tray
+  (no visible window); `--window` shows the main window; `--service` is the
+  hidden color helper only (no UI window to capture). A second plain launch
+  restores the existing window even when tray-hidden. Close and the minimize
+  button hide to tray; Windows Show desktop minimizes to the taskbar instead
+  (no `SIZE_MINIMIZED` hide handler) — assert those states separately.
+- **Capture limits**: `PrintWindow` (`PW_RENDERFULLCONTENT`) only when the
+  target window is visible/restored; validate the PNG (size, dimensions,
+  distinct-color count) and read it back. While tray-hidden or minimized,
+  capture is `BLOCKED` — restore first (`--window` or a second launch in the
+  phase-2 harness you launched yourself), never fake a capture and never
+  `CopyFromScreen` hoping the window is in front.
+- **Owner-drawn vs real controls**: the main window has real child controls
+  (trackbars, combos, buttons) that UIA tools may see; the tray flyout is
+  custom-painted with no UIA children, so drive it by `PostMessageW`
+  (`WM_LBUTTONDOWN/UP`) to its HWND using paint geometry. Screenshots are
+  evidence, never the assertion surface.
+- **Deterministic asserts (phase-2 harness)**: `scripts\build.bat` ends with
+  `BUILD_OK`; exe presence + SHA256 vs `build\`; window class/title; registry
+  `HKCU\Software\LightMonitor` (`Monitor`, `TrayMiniLayout`, `StartupTray`,
+  saved software-color values), Run entry
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\LightMonitor`, and
+  Desktop/Start Menu `LightMonitor.lnk` targets (`--window`). Back up and
+  restore user registry/shortcut state around mutations; cleanup asserts
+  their restoration/removal as applicable.
+- **CLI asserts**: `LightMonitor-cli.exe` — `list`, `features`, bare run,
+  `<feature> [value]`, `get/set <code>`, `caps`, `help`. Exit codes: `0` ok,
+  `1` dxva2 load / no physical monitors / unknown feature / bad number,
+  `2` VCP did not answer or set failed. Note `help`/`features` still return
+  `1` when no physical monitor is found (monitor enumeration runs first).
+  Read-only commands (`list`, `features`, feature read, `caps`) are safe
+  asserts; writes change real hardware — see below.
+- **Hardware blocking**: DDC/CI reads/writes (brightness, contrast, RGB,
+  input, power, software color) need a real DDC/CI-capable monitor. When
+  none is present, `caps`/reads fail, or the value cannot be restored,
+  declare those asserts `BLOCKED`, never `PASS`. In phase 2, record the
+  original value before any write, restore it after, and assert the
+  read-back; phase 1 never writes hardware values.
+
+## External skills (optional, not vendored)
+
+- `microsoft/winappcli@winapp-ui-automation` (skills.sh: 203 installs,
+  1.4K stars, Snyk Warn; local copy at `windows_tools\.agents\skills\`):
+  optional, only with the `winapp` CLI installed and only for the main
+  window's real UIA controls. Not canonical for the owner-drawn tray flyout;
+  the `PrintWindow`/`PostMessageW` fallback above stays canonical.
+- `affaan-m/ecc@windows-desktop-e2e` (skills.sh: 8.6K installs, 329K stars,
+  Snyk Warn; pywinauto/UIA): rejected as canonical — its UIA-first model
+  does not reach the custom-painted flyout. Condition-wait patterns only.
+- `microsoft/win-dev-skills@winui-ui-testing` (202 installs, 540 stars):
+  rejected — WinUI/XAML-focused; LightMonitor is owner-drawn Win32/GDI.
+- `martinholovsky/claude-skills-generator@windows-ui-automation` (1.4K
+  installs, 48 stars, self-rated HIGH risk): rejected — <100 stars, unknown
+  single author, input-injection surface not needed here.
+
+Re-verify installs/stars/audits on skills.sh before any future adoption;
+never install without explicit user confirmation.
