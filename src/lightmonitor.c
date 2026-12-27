@@ -109,7 +109,127 @@ static const struct { const char *name; DWORD value; } inputs[] = {
     { "HDMI-1", 17 }, { "VGA", 1 },
 };
 
+static char           g_monitor_name[DESC_LEN];
+
+/* DEV sandbox identity (same binary, isolated names): resolved first in
+   WinMain from the exe name (-DEV.) or --dev, before any mutex, class,
+   registry or --service handling. kAppKey is a variable for this seam. */
+static int            g_dev;
+static const char    *kProdAppKey = "Software\\LightMonitor";
+static const char    *kDevAppKey  = "Software\\LightMonitor-DEV";
 static const char    *kAppKey = "Software\\LightMonitor";
+
+/* A path whose file name carries the -DEV. marker (LightMonitor-DEV.exe). */
+static int dev_path_is_dev(const char *path)
+{
+    char up[1024];
+    DWORD i;
+    if (!path)
+        return 0;
+    lstrcpynA(up, path, sizeof(up));
+    for (i = 0; up[i]; i++)
+        up[i] = (char)toupper((unsigned char)up[i]);
+    return strstr(up, "-DEV.") != NULL;
+}
+
+/* Whole-token match so --developer never enables DEV. */
+static int dev_cmdline_has_flag(const char *cmdline, const char *flag)
+{
+    const char *p;
+    size_t n;
+    if (!cmdline || !flag || !*flag)
+        return 0;
+    n = strlen(flag);
+    for (p = cmdline; (p = strstr(p, flag)) != NULL; p += n) {
+        const int start_ok = p == cmdline || p[-1] == ' ' || p[-1] == '\t';
+        const int end_ok = p[n] == '\0' || p[n] == ' ' || p[n] == '\t';
+        if (start_ok && end_ok)
+            return 1;
+    }
+    return 0;
+}
+
+/* A renamed copy (LightMonitor-DEV.exe) runs in dev mode even without --dev. */
+static int dev_exe_name_is_dev(void)
+{
+    char path[MAX_PATH];
+    DWORD n = GetModuleFileNameA(NULL, path, sizeof(path));
+    if (n == 0 || n >= sizeof(path))
+        return 0;
+    return dev_path_is_dev(path);
+}
+
+static const char *dev_ui_mutex(void)
+{
+    return g_dev ? "Local\\LightMonitor-DEV.UI" : "Local\\LightMonitor.UI";
+}
+
+static const char *dev_color_service_mutex(void)
+{
+    return g_dev ? "Local\\LightMonitor-DEV.ColorService"
+                 : "Local\\LightMonitor.ColorService";
+}
+
+static const char *dev_main_class(void)
+{
+    return g_dev ? "LightMonitorWindow-DEV" : "LightMonitorWindow";
+}
+
+static const char *dev_tray_flyout_class(void)
+{
+    return g_dev ? "LightMonitorTrayFlyout-DEV" : "LightMonitorTrayFlyout";
+}
+
+static const char *dev_app_name(void)
+{
+    return g_dev ? "LightMonitor v" LIGHTMONITOR_VERSION_ANSI " (DEV)" : "LightMonitor";
+}
+
+/* Prod sets no explicit AppUserModelID (unchanged behavior); DEV gets its own. */
+static const wchar_t *dev_aumid(void)
+{
+    return g_dev ? L"LightSuite.LightMonitor-DEV" : NULL;
+}
+
+static void make_main_title(char *buf, int size)
+{
+    (void)size;
+    wsprintfA(buf, g_dev ? "LightMonitor - %s (DEV)" : "LightMonitor - %s",
+              g_monitor_name[0] ? g_monitor_name : "Monitor");
+}
+
+/* Fail-closed check run before any AUMID/mutex/class/registry use: the
+   resolved DEV identity must be fully distinct from the installed app, and
+   the prod identity must carry no DEV marker. */
+static int dev_identity_valid(void)
+{
+    char title[160], saved[DESC_LEN];
+    lstrcpynA(saved, g_monitor_name, sizeof(saved));
+    g_monitor_name[0] = '\0';
+    make_main_title(title, sizeof(title));
+    lstrcpynA(g_monitor_name, saved, sizeof(saved));
+    if (g_dev) {
+        return kAppKey && strcmp(kAppKey, kDevAppKey) == 0 &&
+               strstr(dev_ui_mutex(), "-DEV") && strstr(dev_color_service_mutex(), "-DEV") &&
+               strstr(dev_main_class(), "-DEV") && strstr(dev_tray_flyout_class(), "-DEV") &&
+               dev_aumid() && wcsstr(dev_aumid(), L"-DEV") &&
+               strstr(dev_app_name(), "(DEV)") && strstr(title, "(DEV)");
+    }
+    return strcmp(kAppKey, kProdAppKey) == 0 &&
+           strcmp(dev_ui_mutex(), "Local\\LightMonitor.UI") == 0 &&
+           strcmp(dev_color_service_mutex(), "Local\\LightMonitor.ColorService") == 0 &&
+           strcmp(dev_main_class(), "LightMonitorWindow") == 0 &&
+           strcmp(dev_tray_flyout_class(), "LightMonitorTrayFlyout") == 0 &&
+           dev_aumid() == NULL && strcmp(dev_app_name(), "LightMonitor") == 0 &&
+           strncmp(title, "LightMonitor - ", 15) == 0 && strstr(title, "(DEV)") == NULL;
+}
+
+static int dev_apply_identity(int dev)
+{
+    g_dev = dev ? 1 : 0;
+    kAppKey = g_dev ? kDevAppKey : kProdAppKey;
+    return dev_identity_valid();
+}
 static MON_INFO       g_mon_infos[MAX_DISPLAY_MONITORS];
 static int            g_mon_info_count;
 static int            g_selected_mon;
@@ -123,7 +243,6 @@ static BYTE           g_vcp_supported[256];
 static int            g_slider_supported[SLIDER_COUNT];
 static int            g_preset_supported;
 static int            g_input_supported;
-static char           g_monitor_name[DESC_LEN];
 static HWND           g_trackbars[SLIDER_COUNT];
 static HWND           g_values[SLIDER_COUNT];
 static HWND           g_status;
@@ -156,13 +275,13 @@ static int startup_is_enabled(void);
 
 static int S(int v) { return MulDiv(v, g_dpi, 96); }
 
-static void load_theme(void)
+static void load_theme_mode(int force_dark)
 {
     DWORD light = 1, size = sizeof(light);
     RegGetValueA(HKEY_CURRENT_USER,
                  "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                  "AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size);
-    g_dark = (light == 0);
+    g_dark = force_dark >= 0 ? force_dark : (light == 0);
 
     if (g_dark) {
         THEME d = { RGB(32,32,32), RGB(43,43,43), RGB(58,58,58), RGB(255,255,255),
@@ -191,6 +310,8 @@ static void load_theme(void)
     g_bg_brush = CreateSolidBrush(T.bg);
     g_card_brush = CreateSolidBrush(T.card);
 }
+
+static void load_theme(void) { load_theme_mode(-1); }
 
 /* Returns 1 if Windows accepted the attribute. */
 static int dwm_set(HWND hwnd, DWORD attr, DWORD value)
@@ -413,6 +534,29 @@ static void track_hover(HWND hwnd, UINT msg)
         InvalidateRect(hwnd, NULL, FALSE);
     } else if (msg == WM_NCDESTROY) {
         RemovePropA(hwnd, "hot");
+        RemovePropA(hwnd, "wheel_accum");
+    }
+}
+
+/* Trackbar painting, split out so the tests render harness can drive the
+   real paint code with fake geometry (no HWND, no hardware). The window
+   procedure below only gathers thumb/channel/state from the live control. */
+static void paint_trackbar(HDC target, int ox, int oy, int w, int h, RECT th, RECT ch,
+                           int enabled, int hot, int pressed, int focused)
+{
+    CANVAS c;
+    if (canvas_begin(&c, target, w, h, T.card)) {
+        int on = enabled;
+        int x = (th.left + th.right) / 2, y = (th.top + th.bottom) / 2;
+        COLORREF accent = on ? T.accent : T.track;
+        round_fill(&c, ch.left, y - S(2), ch.right, y + S(2), S(2), on ? T.track : T.border);
+        round_fill(&c, ch.left, y - S(2), x, y + S(2), S(2), accent);
+        int o = S(10);
+        int in = pressed ? S(4) : (hot ? S(7) : S(6));
+        COLORREF edge = focused ? T.text : (g_dark ? T.border : RGB(204,204,204));
+        boxed(&c, x - o, y - o, x + o, y + o, o, T.thumb, edge);
+        round_fill(&c, x - in, y - in, x + in, y + in, in, accent);
+        canvas_end(&c, ox, oy);
     }
 }
 
@@ -424,12 +568,18 @@ static LRESULT CALLBACK track_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         int wheel = GET_WHEEL_DELTA_WPARAM(wp);
         if (wheel == 0)
             return 0;
-        static int accum;
+        /* Per-control accumulator: partial wheel notches from one trackbar
+           must never leak into the next control's step. */
+        INT_PTR accum = (INT_PTR)GetPropA(hwnd, "wheel_accum");
         if (accum != 0 && ((accum > 0) != (wheel > 0)))
             accum = 0;
         accum += wheel;
-        int steps = accum / WHEEL_DELTA;
+        int steps = (int)(accum / WHEEL_DELTA);
         accum -= steps * WHEEL_DELTA;
+        if (accum)
+            SetPropA(hwnd, "wheel_accum", (HANDLE)accum);
+        else
+            RemovePropA(hwnd, "wheel_accum");
         if (steps == 0)
             return 0;
         int line = (int)SendMessageA(hwnd, TBM_GETLINESIZE, 0, 0);
@@ -455,25 +605,14 @@ static LRESULT CALLBACK track_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     if (msg == WM_PAINT) {
         PAINTSTRUCT ps;
         RECT rc, th, ch;
-        CANVAS c;
         InvalidateRect(hwnd, NULL, FALSE); /* always repaint the whole control */
         HDC dc = BeginPaint(hwnd, &ps);
         GetClientRect(hwnd, &rc);
         SendMessageA(hwnd, TBM_GETTHUMBRECT, 0, (LPARAM)&th);
         SendMessageA(hwnd, TBM_GETCHANNELRECT, 0, (LPARAM)&ch);
-        if (canvas_begin(&c, dc, rc.right, rc.bottom, T.card)) {
-            int on = IsWindowEnabled(hwnd);
-            int x = (th.left + th.right) / 2, y = (th.top + th.bottom) / 2;
-            COLORREF accent = on ? T.accent : T.track;
-            round_fill(&c, ch.left, y - S(2), ch.right, y + S(2), S(2), on ? T.track : T.border);
-            round_fill(&c, ch.left, y - S(2), x, y + S(2), S(2), accent);
-            int o = S(10);
-            int in = GetCapture() == hwnd ? S(4) : (GetPropA(hwnd, "hot") ? S(7) : S(6));
-            COLORREF edge = focus_visible(hwnd) ? T.text : (g_dark ? T.border : RGB(204,204,204));
-            boxed(&c, x - o, y - o, x + o, y + o, o, T.thumb, edge);
-            round_fill(&c, x - in, y - in, x + in, y + in, in, accent);
-            canvas_end(&c, 0, 0);
-        }
+        paint_trackbar(dc, 0, 0, rc.right, rc.bottom, th, ch, IsWindowEnabled(hwnd),
+                       GetPropA(hwnd, "hot") != NULL, GetCapture() == hwnd,
+                       focus_visible(hwnd));
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -484,6 +623,30 @@ static LRESULT CALLBACK track_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return r;
 }
 
+/* Combo-box face painting (see paint_trackbar for why this is split out). */
+static void paint_combo_box(HDC target, int ox, int oy, int w, int h, const char *text,
+                            int enabled, int hot, int focused)
+{
+    CANVAS c;
+    if (canvas_begin(&c, target, w, h, T.card)) {
+        COLORREF fill = enabled ? (hot ? T.hover : T.control) : T.border;
+        COLORREF edge = enabled ? (focused ? T.accent : T.border) : T.track;
+        boxed(&c, 0, 0, w, h, S(5), fill, edge);
+        RECT tr = { S(11), 0, w - S(30), h };
+        canvas_text(&c, text, tr, DT_LEFT | DT_END_ELLIPSIS,
+                    enabled ? T.text : T.text2);
+        HPEN pen = CreatePen(PS_SOLID, S(1), T.text2);
+        HGDIOBJ old = SelectObject(c.dc, pen);
+        int x = w - S(16), y = h / 2 - S(2);
+        MoveToEx(c.dc, x - S(4), y, NULL);
+        LineTo(c.dc, x, y + S(4));
+        LineTo(c.dc, x + S(5), y - S(1));
+        SelectObject(c.dc, old);
+        DeleteObject(pen);
+        canvas_end(&c, ox, oy);
+    }
+}
+
 static LRESULT CALLBACK combo_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     track_hover(hwnd, msg);
@@ -492,35 +655,23 @@ static LRESULT CALLBACK combo_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     if (msg == WM_PAINT) {
         PAINTSTRUCT ps;
         RECT rc;
-        CANVAS c;
+        char text[64] = "";
         HDC dc = BeginPaint(hwnd, &ps);
         GetClientRect(hwnd, &rc);
-        if (canvas_begin(&c, dc, rc.right, rc.bottom, T.card)) {
-            char text[64] = "";
+        {
             int sel = (int)SendMessageA(hwnd, CB_GETCURSEL, 0, 0);
             if (sel >= 0)
                 SendMessageA(hwnd, CB_GETLBTEXT, sel, (LPARAM)text);
-            boxed(&c, 0, 0, rc.right, rc.bottom, S(5),
-                  GetPropA(hwnd, "hot") ? T.hover : T.control,
-                  focus_visible(hwnd) ? T.accent : T.border);
-            RECT tr = { S(11), 0, rc.right - S(30), rc.bottom };
-            canvas_text(&c, text, tr, DT_LEFT | DT_END_ELLIPSIS, T.text);
-            HPEN pen = CreatePen(PS_SOLID, S(1), T.text2);
-            HGDIOBJ old = SelectObject(c.dc, pen);
-            int x = rc.right - S(16), y = rc.bottom / 2 - S(2);
-            MoveToEx(c.dc, x - S(4), y, NULL);
-            LineTo(c.dc, x, y + S(4));
-            LineTo(c.dc, x + S(5), y - S(1));
-            SelectObject(c.dc, old);
-            DeleteObject(pen);
-            canvas_end(&c, 0, 0);
         }
+        paint_combo_box(dc, 0, 0, rc.right, rc.bottom, text, IsWindowEnabled(hwnd),
+                        GetPropA(hwnd, "hot") != NULL, focus_visible(hwnd));
         EndPaint(hwnd, &ps);
         return 0;
     }
     LRESULT r = CallWindowProcA(g_combo_proc, hwnd, msg, wp, lp);
     if (msg == CB_SETCURSEL || msg == WM_KEYDOWN || msg == WM_MOUSEWHEEL ||
-        msg == WM_COMMAND || msg == WM_SETFOCUS || msg == WM_KILLFOCUS)
+        msg == WM_COMMAND || msg == WM_SETFOCUS || msg == WM_KILLFOCUS ||
+        msg == WM_ENABLE)
         InvalidateRect(hwnd, NULL, FALSE);
     return r;
 }
@@ -530,7 +681,10 @@ static LRESULT CALLBACK button_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     track_hover(hwnd, msg);
     if (msg == WM_ERASEBKGND)
         return 1;
-    return CallWindowProcA(g_button_proc, hwnd, msg, wp, lp);
+    LRESULT r = CallWindowProcA(g_button_proc, hwnd, msg, wp, lp);
+    if (msg == WM_ENABLE)
+        InvalidateRect(hwnd, NULL, FALSE);
+    return r;
 }
 
 static WNDPROC subclass(HWND hwnd, WNDPROC proc)
@@ -545,6 +699,76 @@ static void apply_window_theme(HWND hwnd)
     dwm_set(hwnd, 36, T.text);        /* caption text   */
 }
 
+/* Main-window card painting (see paint_trackbar for why this is split out). */
+static void paint_main_cards(HDC target, int w, int h)
+{
+    CANVAS c;
+    if (canvas_begin(&c, target, w, h, T.bg)) {
+        boxed(&c, S(12), S(8), w - S(12), S(378), S(8), T.card, T.border);
+        boxed(&c, S(12), S(386), w - S(12), S(656), S(8), T.card, T.border);
+        boxed(&c, S(12), S(664), w - S(12), S(748), S(8), T.card, T.border);
+        canvas_end(&c, 0, 0);
+    }
+}
+
+/* Owner-drawn button painting for WM_DRAWITEM (see paint_trackbar). The
+   startup check state is passed in so painting never reads the registry. */
+static void paint_draw_button(HDC target, int ox, int oy, int w, int h, const char *text,
+                              int enabled, int down, int hot, int focused)
+{
+    CANVAS c;
+    if (canvas_begin(&c, target, w, h, T.card)) {
+        RECT r = { 0, 0, w, h };
+        COLORREF fill = enabled ? (down ? T.pressed : (hot ? T.hover : T.control)) : T.border;
+        COLORREF edge = enabled ? (focused ? T.accent : T.border) : T.track;
+        boxed(&c, 0, 0, w, h, S(5), fill, edge);
+        canvas_text(&c, text, r, DT_CENTER, (!enabled || down) ? T.text2 : T.text);
+        canvas_end(&c, ox, oy);
+    }
+}
+
+static void paint_draw_startup(HDC target, int ox, int oy, int w, int h, const char *text,
+                               int checked, int hot, int focused)
+{
+    CANVAS c;
+    int box = S(18);
+    int bx = S(2), by = (h - box) / 2;
+    if (canvas_begin(&c, target, w, h, T.card)) {
+        COLORREF fill = checked ? T.accent : (hot ? T.hover : T.control);
+        COLORREF edge = (checked || focused) ? T.accent : T.border;
+        boxed(&c, bx, by, bx + box, by + box, S(4), fill, edge);
+        RECT tr = { bx + box + S(10), 0, w, h };
+        canvas_text(&c, text, tr, DT_LEFT, T.text);
+        canvas_end(&c, ox, oy);
+    }
+    if (checked) {
+        int ox2 = ox + bx, oy2 = oy + by;
+        HPEN pen = CreatePen(PS_SOLID, S(2), T.on_accent);
+        HGDIOBJ old = SelectObject(target, pen);
+        MoveToEx(target, ox2 + S(4), oy2 + S(9), NULL);
+        LineTo(target, ox2 + S(8), oy2 + S(13));
+        LineTo(target, ox2 + S(14), oy2 + S(5));
+        SelectObject(target, old);
+        DeleteObject(pen);
+    }
+}
+
+static void paint_draw_combo_item(HDC target, int ox, int oy, int w, int h, const char *text,
+                                  int selected)
+{
+    CANVAS c;
+    if (canvas_begin(&c, target, w, h, T.card)) {
+        RECT r = { 0, 0, w, h };
+        if (selected) {
+            round_fill(&c, S(3), S(1), w - S(3), h - S(1), S(4), T.pressed);
+            round_fill(&c, S(3), h / 4, S(6), h - h / 4, S(1), T.accent);
+        }
+        r.left = S(12);
+        canvas_text(&c, text, r, DT_LEFT, T.text);
+        canvas_end(&c, ox, oy);
+    }
+}
+
 /* Messages shared by the main window. */
 static int ui_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result)
 {
@@ -556,15 +780,9 @@ static int ui_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result
     case WM_PAINT: {
         PAINTSTRUCT ps;
         RECT rc;
-        CANVAS c;
         HDC dc = BeginPaint(hwnd, &ps);
         GetClientRect(hwnd, &rc);
-        if (canvas_begin(&c, dc, rc.right, rc.bottom, T.bg)) {
-            boxed(&c, S(12), S(8), rc.right - S(12), S(378), S(8), T.card, T.border);
-            boxed(&c, S(12), S(386), rc.right - S(12), S(646), S(8), T.card, T.border);
-            boxed(&c, S(12), S(654), rc.right - S(12), S(730), S(8), T.card, T.border);
-            canvas_end(&c, 0, 0);
-        }
+        paint_main_cards(dc, rc.right, rc.bottom);
         EndPaint(hwnd, &ps);
         *result = 0;
         return 1;
@@ -591,42 +809,19 @@ static int ui_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result
         const DRAWITEMSTRUCT *d = (const DRAWITEMSTRUCT *)lp;
         int w = d->rcItem.right - d->rcItem.left, h = d->rcItem.bottom - d->rcItem.top;
         char text[64] = "";
-        CANVAS c;
-        RECT r = { 0, 0, w, h };
         if (d->CtlType == ODT_BUTTON && d->CtlID == ID_STARTUP) {
             GetWindowTextA(d->hwndItem, text, sizeof(text));
-            int checked = startup_is_enabled();
-            int box = S(18);
-            int bx = S(2), by = (h - box) / 2;
-            if (canvas_begin(&c, d->hDC, w, h, T.card)) {
-                COLORREF fill = checked ? T.accent
-                               : (GetPropA(d->hwndItem, "hot") ? T.hover : T.control);
-                COLORREF edge = (checked || focus_visible(d->hwndItem)) ? T.accent : T.border;
-                boxed(&c, bx, by, bx + box, by + box, S(4), fill, edge);
-                RECT tr = { bx + box + S(10), 0, w, h };
-                canvas_text(&c, text, tr, DT_LEFT, T.text);
-                canvas_end(&c, d->rcItem.left, d->rcItem.top);
-            }
-            if (checked) {
-                int ox = d->rcItem.left + bx, oy = d->rcItem.top + by;
-                HPEN pen = CreatePen(PS_SOLID, S(2), T.on_accent);
-                HGDIOBJ old = SelectObject(d->hDC, pen);
-                MoveToEx(d->hDC, ox + S(4), oy + S(9), NULL);
-                LineTo(d->hDC, ox + S(8), oy + S(13));
-                LineTo(d->hDC, ox + S(14), oy + S(5));
-                SelectObject(d->hDC, old);
-                DeleteObject(pen);
-            }
+            paint_draw_startup(d->hDC, d->rcItem.left, d->rcItem.top, w, h, text,
+                               startup_is_enabled(),
+                               GetPropA(d->hwndItem, "hot") != NULL,
+                               focus_visible(d->hwndItem));
         } else if (d->CtlType == ODT_BUTTON) {
-            int down = d->itemState & ODS_SELECTED;
             GetWindowTextA(d->hwndItem, text, sizeof(text));
-            if (canvas_begin(&c, d->hDC, w, h, T.card)) {
-                boxed(&c, 0, 0, w, h, S(5),
-                      down ? T.pressed : (GetPropA(d->hwndItem, "hot") ? T.hover : T.control),
-                      focus_visible(d->hwndItem) ? T.accent : T.border);
-                canvas_text(&c, text, r, DT_CENTER, down ? T.text2 : T.text);
-                canvas_end(&c, d->rcItem.left, d->rcItem.top);
-            }
+            paint_draw_button(d->hDC, d->rcItem.left, d->rcItem.top, w, h, text,
+                              IsWindowEnabled(d->hwndItem),
+                              (d->itemState & ODS_SELECTED) != 0,
+                              GetPropA(d->hwndItem, "hot") != NULL,
+                              focus_visible(d->hwndItem));
         } else if (d->CtlType == ODT_COMBOBOX) {
             if (d->itemState & ODS_COMBOBOXEDIT) {
                 InvalidateRect(d->hwndItem, NULL, FALSE);
@@ -634,15 +829,8 @@ static int ui_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result
             }
             if ((int)d->itemID >= 0)
                 SendMessageA(d->hwndItem, CB_GETLBTEXT, d->itemID, (LPARAM)text);
-            if (canvas_begin(&c, d->hDC, w, h, T.card)) {
-                if (d->itemState & ODS_SELECTED) {
-                    round_fill(&c, S(3), S(1), w - S(3), h - S(1), S(4), T.pressed);
-                    round_fill(&c, S(3), h / 4, S(6), h - h / 4, S(1), T.accent);
-                }
-                r.left = S(12);
-                canvas_text(&c, text, r, DT_LEFT, T.text);
-                canvas_end(&c, d->rcItem.left, d->rcItem.top);
-            }
+            paint_draw_combo_item(d->hDC, d->rcItem.left, d->rcItem.top, w, h, text,
+                                  (d->itemState & ODS_SELECTED) != 0);
         }
         return 1;
     }
@@ -726,9 +914,147 @@ static void caps_parse(const char *s)
     }
 }
 
+/* ---------------- DEV hardware wall (fake dxva2 backend) ----------------
+   In DEV the p* table is filled with these fakes INSTEAD of the real dxva2
+   pointers (installed by load_api before any LoadLibrary): vcp_set/vcp_get,
+   enumeration and opening can then only ever reach this in-memory store,
+   never a physical monitor - not even a read. Every p* consumer also checks
+   g_dev against the fake pointer before calling, so a stale/real pointer is
+   never dereferenced in DEV. Real-call counters stay 0 in DEV. */
+static DWORD g_fake_vcp[256];
+static DWORD g_fake_vcp_max[256];
+static int   g_fake_vcp_set_calls;
+static int   g_fake_vcp_get_calls;
+static int   g_real_vcp_set_calls;
+static int   g_real_vcp_get_calls;
+static int   g_fake_ddc_fail;       /* all VCP reads/writes fail */
+static int   g_fake_vcp_fail[256];  /* per-code VCP failure */
+static int   g_fake_open_fail;      /* opening a physical monitor fails */
+static int   g_dev_startup;         /* DEV in-memory startup checkbox */
+#define FAKE_CAPS_DEFAULT "(capabilities) vcp(10 12 16 18 1A 14 60) mccs_ver(2.2)"
+static const char *g_fake_caps = FAKE_CAPS_DEFAULT;
+#define FAKE_MON_COUNT 2
+
+static void dev_fake_reset(void)
+{
+    memset(g_fake_vcp, 0, sizeof(g_fake_vcp));
+    for (int i = 0; i < 256; i++)
+        g_fake_vcp_max[i] = 100;
+    g_fake_vcp[0x10] = 80; /* brightness */
+    g_fake_vcp[0x12] = 60; /* contrast */
+    g_fake_vcp[0x16] = 55; /* red gain */
+    g_fake_vcp[0x18] = 50; /* green gain */
+    g_fake_vcp[0x1A] = 48; /* blue gain */
+    g_fake_vcp[0x14] = 11; /* preset: User 1 */
+    g_fake_vcp[0x60] = 17; /* input: HDMI-1 */
+    g_fake_vcp_set_calls = 0;
+    g_fake_vcp_get_calls = 0;
+    g_real_vcp_set_calls = 0;
+    g_real_vcp_get_calls = 0;
+    g_fake_ddc_fail = 0;
+    memset(g_fake_vcp_fail, 0, sizeof(g_fake_vcp_fail));
+    g_fake_open_fail = 0;
+    g_dev_startup = 0;
+    g_fake_caps = FAKE_CAPS_DEFAULT;
+}
+
+static BOOL WINAPI fake_enum_monitors(HDC hdc, LPCRECT rc, MONITORENUMPROC proc, LPARAM data)
+{
+    (void)hdc; (void)rc;
+    if (!proc)
+        return FALSE;
+    return proc((HMONITOR)(INT_PTR)1, NULL, NULL, data);
+}
+
+static BOOL WINAPI fake_get_count(HMONITOR h, LPDWORD count)
+{
+    (void)h;
+    if (!count)
+        return FALSE;
+    *count = FAKE_MON_COUNT;
+    return TRUE;
+}
+
+static BOOL WINAPI fake_get_phys(HMONITOR h, DWORD count, PHYS_MON *arr)
+{
+    (void)h;
+    if (!arr || count == 0 || g_fake_open_fail)
+        return FALSE;
+    memset(arr, 0, sizeof(*arr) * count);
+    arr[0].handle = (HANDLE)(INT_PTR)1;
+    lstrcpyW(arr[0].desc, L"FakeMon 27 4K UHD");
+    if (count > 1) {
+        arr[1].handle = (HANDLE)(INT_PTR)2;
+        lstrcpyW(arr[1].desc, L"FakeMon 24 FHD");
+    }
+    return TRUE;
+}
+
+static BOOL WINAPI fake_destroy_phys(DWORD count, PHYS_MON *arr)
+{
+    (void)count; (void)arr; /* caller frees the array, as with dxva2 */
+    return TRUE;
+}
+
+static BOOL WINAPI fake_get_vcp(HANDLE h, BYTE code, LPVOID type, LPDWORD cur, LPDWORD max)
+{
+    (void)h; (void)type;
+    g_fake_vcp_get_calls++;
+    if (g_fake_ddc_fail || g_fake_vcp_fail[code])
+        return FALSE;
+    if (cur)
+        *cur = g_fake_vcp[code];
+    if (max)
+        *max = g_fake_vcp_max[code];
+    return TRUE;
+}
+
+static BOOL WINAPI fake_set_vcp(HANDLE h, BYTE code, DWORD value)
+{
+    (void)h;
+    g_fake_vcp_set_calls++;
+    if (g_fake_ddc_fail || g_fake_vcp_fail[code])
+        return FALSE;
+    g_fake_vcp[code] = value;
+    return TRUE;
+}
+
+static BOOL WINAPI fake_caps_len(HANDLE h, LPDWORD len)
+{
+    (void)h;
+    if (!len)
+        return FALSE;
+    *len = (DWORD)strlen(g_fake_caps) + 1;
+    return TRUE;
+}
+
+static BOOL WINAPI fake_caps_reply(HANDLE h, LPSTR buf, DWORD len)
+{
+    (void)h;
+    if (!buf || len == 0)
+        return FALSE;
+    lstrcpynA(buf, g_fake_caps, (int)len);
+    return TRUE;
+}
+
+static void dev_install_fake_api(void)
+{
+    dev_fake_reset();
+    pEnumMonitors = fake_enum_monitors;
+    pGetCount     = fake_get_count;
+    pGetPhys      = fake_get_phys;
+    pDestroy      = fake_destroy_phys;
+    pGetVcp       = fake_get_vcp;
+    pSetVcp       = fake_set_vcp;
+    pCapsLen      = fake_caps_len;
+    pCapsReply    = fake_caps_reply;
+}
+
 static void query_capabilities(void)
 {
     caps_reset();
+    if (g_dev && (pCapsLen != fake_caps_len || pCapsReply != fake_caps_reply))
+        return; /* DEV wall: only the fake backend may answer */
     if (!g_mon_ok || !pCapsLen || !pCapsReply)
         return;
     DWORD len = 0;
@@ -747,7 +1073,8 @@ static void query_capabilities(void)
 static void release_monitor_handle(void)
 {
     if (g_mon_array) {
-        if (pDestroy && g_mon_array_count > 0)
+        if (pDestroy && g_mon_array_count > 0 &&
+            (!g_dev || pDestroy == fake_destroy_phys))
             pDestroy(g_mon_array_count, g_mon_array);
         free(g_mon_array);
     }
@@ -764,11 +1091,13 @@ static int open_monitor(int idx)
     release_monitor_handle();
     if (idx < 0 || idx >= g_mon_info_count)
         return 0;
+    if (g_dev && (pGetCount != fake_get_count || pGetPhys != fake_get_phys))
+        return 0; /* DEV wall: never open a real physical monitor */
     lstrcpynA(g_monitor_name, g_mon_infos[idx].name, sizeof(g_monitor_name));
 
     HMONITOR h = g_mon_infos[idx].hmon;
     DWORD count = 0;
-    if (!pGetCount(h, &count) || count == 0)
+    if (!pGetCount || !pGetCount(h, &count) || count == 0)
         return 0;
     if (count > MAX_PHYS_MONITORS)
         count = MAX_PHYS_MONITORS;
@@ -796,6 +1125,10 @@ static BOOL CALLBACK collect_monitor(HMONITOR h, HDC hdc, LPRECT rc, LPARAM data
     (void)hdc; (void)rc; (void)data;
     if (g_mon_info_count >= MAX_DISPLAY_MONITORS)
         return FALSE;
+    if (!pGetCount || !pGetPhys)
+        return TRUE;
+    if (g_dev && (pGetCount != fake_get_count || pGetPhys != fake_get_phys))
+        return FALSE; /* DEV wall: never enumerate real physical monitors */
 
     DWORD count = 0;
     if (!pGetCount(h, &count) || count == 0)
@@ -818,7 +1151,7 @@ static BOOL CALLBACK collect_monitor(HMONITOR h, HDC hdc, LPRECT rc, LPARAM data
             g_mon_info_count++;
         }
     }
-    if (pDestroy)
+    if (pDestroy && (!g_dev || pDestroy == fake_destroy_phys))
         pDestroy(count, arr);
     free(arr);
     return TRUE;
@@ -827,6 +1160,8 @@ static BOOL CALLBACK collect_monitor(HMONITOR h, HDC hdc, LPRECT rc, LPARAM data
 static int enumerate_monitors(void)
 {
     g_mon_info_count = 0;
+    if (g_dev && pEnumMonitors != fake_enum_monitors)
+        return 0; /* DEV wall: never enumerate real monitors */
     if (pEnumMonitors)
         pEnumMonitors(NULL, NULL, collect_monitor, 0);
     return g_mon_info_count;
@@ -834,6 +1169,10 @@ static int enumerate_monitors(void)
 
 static int load_api(void)
 {
+    if (g_dev) {
+        dev_install_fake_api();
+        return 1;
+    }
     HMODULE dxva = LoadLibraryA("dxva2.dll");
     HMODULE user = LoadLibraryA("user32.dll");
     if (!dxva || !user)
@@ -890,6 +1229,11 @@ static int vcp_get(BYTE code, DWORD *cur, DWORD *max)
         return 0;
     }
 
+    if (g_dev && pGetVcp != fake_get_vcp)
+        return 0; /* DEV wall: only the fake backend may answer */
+    if (!g_dev)
+        g_real_vcp_get_calls++;
+
     DWORD value = 0, limit = 0;
     int ok = 0;
 
@@ -908,6 +1252,10 @@ static int vcp_set(BYTE code, DWORD value)
 {
     if (!g_mon_ok)
         return 0;
+    if (g_dev && pSetVcp != fake_set_vcp)
+        return 0; /* DEV wall: writes go to the fake store only */
+    if (!g_dev)
+        g_real_vcp_set_calls++;
     return pSetVcp(g_monitor, code, value) ? 1 : 0;
 }
 
@@ -1176,7 +1524,7 @@ static void shutdown_magnification(void)
 
 static int service_is_running(void)
 {
-    HANDLE mutex = OpenMutexA(SYNCHRONIZE, FALSE, COLOR_SERVICE_MUTEX);
+    HANDLE mutex = OpenMutexA(SYNCHRONIZE, FALSE, dev_color_service_mutex());
     if (!mutex)
         return 0;
     CloseHandle(mutex);
@@ -1185,6 +1533,8 @@ static int service_is_running(void)
 
 static int service_ensure_running(void)
 {
+    if (g_dev)
+        return 0; /* DEV gate: never spawn the Magnification helper */
     if (service_is_running())
         return 1;
     char exe[MAX_PATH], cmd[MAX_PATH + 32];
@@ -1209,7 +1559,9 @@ static int service_ensure_running(void)
 
 static int run_color_service(void)
 {
-    HANDLE mutex = CreateMutexA(NULL, TRUE, COLOR_SERVICE_MUTEX);
+    if (g_dev)
+        return 0; /* DEV gate: Magnification is desktop-global */
+    HANDLE mutex = CreateMutexA(NULL, TRUE, dev_color_service_mutex());
     if (!mutex || GetLastError() == ERROR_ALREADY_EXISTS) {
         if (mutex)
             CloseHandle(mutex);
@@ -1288,6 +1640,12 @@ static int run_color_service(void)
 
 static int init_software_color(void)
 {
+    if (g_dev) {
+        /* DEV fake driver: controls work, values live only in the -DEV key;
+           Magnification and the desktop-global helper are never touched. */
+        g_mag_ok = 1;
+        return 1;
+    }
     HMODULE mag = LoadLibraryA("magnification.dll");
     if (!mag)
         return 0;
@@ -1300,6 +1658,20 @@ static int init_software_color(void)
 
 static int apply_software_color(int changed_index)
 {
+    if (g_dev) {
+        /* DEV wall: no Magnification/service call, no desktop effect. */
+        if (changed_index >= 0 && changed_index < SW_COUNT) {
+            char value[16], msg[96];
+            save_sw_value(changed_index);
+            if (changed_index == SW_TEMP)
+                wsprintfA(value, "%d K", g_sw_vals[changed_index]);
+            else
+                wsprintfA(value, "%d", g_sw_vals[changed_index]);
+            wsprintfA(msg, "%s (software) = %s", sw_sliders[changed_index].label, value);
+            set_status(msg);
+        }
+        return 1;
+    }
     if (!g_mag_ok)
         return 0;
     if (changed_index >= 0 && changed_index < SW_COUNT)
@@ -1316,6 +1688,19 @@ static int apply_software_color(int changed_index)
         set_status(msg);
     }
     return 1;
+}
+
+/* WM_CREATE and the flow harness disable/enable the driver controls with
+   the same helper so both paths carry identical status text. */
+static void software_color_controls_available(HWND hwnd, int available)
+{
+    for (int i = 0; i < SW_COUNT; i++) {
+        EnableWindow(g_sw_trackbars[i], available);
+        EnableWindow(g_sw_values[i], available);
+    }
+    EnableWindow(GetDlgItem(hwnd, ID_SW_RESET), available);
+    if (!available && g_mon_ok && g_ddc_ok)
+        set_status("Ready - driver color unavailable");
 }
 
 static const char *kRunKey = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -1335,6 +1720,8 @@ static int startup_command(char *buf, int cch, int include_tray)
 
 static int startup_is_enabled(void)
 {
+    if (g_dev)
+        return g_dev_startup; /* DEV: in-memory checkbox, Run key never read */
     HKEY key = NULL;
     if (RegOpenKeyExA(HKEY_CURRENT_USER, kRunKey, 0, KEY_READ, &key) != ERROR_SUCCESS)
         return 0;
@@ -1369,6 +1756,8 @@ static int startup_tray_flag(int *present)
 
 static void startup_set_tray_flag(int enable)
 {
+    if (g_dev)
+        return; /* DEV gate */
     HKEY key = NULL;
     if (RegCreateKeyExA(HKEY_CURRENT_USER, kAppKey, 0, NULL, 0, KEY_SET_VALUE, NULL,
                         &key, NULL) != ERROR_SUCCESS)
@@ -1380,6 +1769,10 @@ static void startup_set_tray_flag(int enable)
 
 static int startup_set_enabled(int enable)
 {
+    if (g_dev) {
+        g_dev_startup = enable ? 1 : 0; /* DEV wall: Run key never written */
+        return 1;
+    }
     HKEY key = NULL;
     if (RegCreateKeyExA(HKEY_CURRENT_USER, kRunKey, 0, NULL, 0, KEY_SET_VALUE, NULL,
                         &key, NULL) != ERROR_SUCCESS)
@@ -1404,6 +1797,8 @@ static int startup_set_enabled(int enable)
    entries (no StartupTray flag) existed only when the checkbox was checked. */
 static void startup_refresh_existing(void)
 {
+    if (g_dev)
+        return; /* DEV gate: no Run-key refresh */
     HKEY key = NULL;
     if (RegOpenKeyExA(HKEY_CURRENT_USER, kRunKey, 0, KEY_READ, &key) != ERROR_SUCCESS)
         return;
@@ -1640,6 +2035,8 @@ static void show_main_window(HWND hwnd)
 static void link_publish_state(void)
 {
     LightLinkState st;
+    if (g_dev)
+        return; /* DEV wall: no LightLink traffic */
     char monitor[DESC_LEN];
     const char *preset = "";
     const char *input = "";
@@ -1713,7 +2110,7 @@ static void link_cycle_combo(HWND hwnd, int id, int count)
 static void link_command_handler(const char *cmd, const char *arg, void *user)
 {
     HWND hwnd = (HWND)user;
-    if (!cmd || !hwnd || !IsWindow(hwnd))
+    if (g_dev || !cmd || !hwnd || !IsWindow(hwnd))
         return;
     if (strcmp(cmd, "brightness_set") == 0) {
         link_set_slider(0, arg);
@@ -1736,6 +2133,8 @@ static void link_command_handler(const char *cmd, const char *arg, void *user)
 
 static void link_tick(HWND hwnd)
 {
+    if (g_dev)
+        return; /* DEV wall: never poll or publish on the LightLink bus */
     lightlink_poll_commands(LIGHTLINK_APP_KEY, link_command_handler, (void *)hwnd);
     link_publish_state();
 }
@@ -1834,8 +2233,12 @@ static void tray_flyout_sync_from_main(TRAY_FLYOUT *f)
         f->hw_dirty[i] = 0;
     }
     f->reset_on = f->hw_enabled[0] || f->hw_enabled[1];
-    if (!f->reset_on)
+    if (!f->reset_on) {
         f->confirm_reset = 0;
+        f->dragging = 0;
+        f->hw_dirty[0] = f->hw_dirty[1] = 0;
+        f->hover = -1;
+    }
     tray_flyout_sync_status(f);
 }
 
@@ -1846,7 +2249,7 @@ static void tray_flyout_layout(TRAY_FLYOUT *f)
     f->width = S(324);
     const int cx0 = pad + cpad, cx1 = f->width - pad - cpad;
     const int top = pad + S(40) + S(12);
-    int cy = top + S(10) + S(18) + S(16) + S(8);
+    int cy = top + S(12) + S(18) + S(16) + S(8);
     for (int i = 0; i < QUICK_SLIDER_COUNT; i++) {
         f->rc_hw_label[i] = (RECT){ cx0, cy, cx1, cy + S(18) };
         f->rc_hw_track[i] = (RECT){ cx0, cy + S(24), cx1, cy + S(30) };
@@ -1862,7 +2265,7 @@ static void tray_flyout_layout(TRAY_FLYOUT *f)
     f->rc_card = (RECT){ pad, top, f->width - pad, cy };
     int y = f->rc_card.bottom + S(10);
     for (int i = 0; i < f->row_count; i++) {
-        f->rc_rows[i] = (RECT){ pad - S(4), y, f->width - pad + S(4), y + S(38) };
+        f->rc_rows[i] = (RECT){ pad - S(4), y, f->width - S(20), y + S(38) };
         y += S(38);
     }
     f->content_h = y + S(10);
@@ -1873,7 +2276,7 @@ static void tray_flyout_layout(TRAY_FLYOUT *f)
 
 static RECT tray_scroll_thumb(const TRAY_FLYOUT *f)
 {
-    const int top = S(4), bottom = f->height - S(4);
+    const int top = S(8), bottom = f->height - S(8);
     int th = (int)((long long)(bottom - top) * f->height / (f->content_h > 0 ? f->content_h : 1));
     if (th < S(28))
         th = S(28);
@@ -1881,12 +2284,12 @@ static RECT tray_scroll_thumb(const TRAY_FLYOUT *f)
         th = bottom - top;
     const int travel = (bottom - top) - th;
     const int ty = top + (f->scroll_max > 0 ? (int)((long long)travel * f->scroll_y / f->scroll_max) : 0);
-    return (RECT){ f->width - S(7), ty, f->width - S(3), ty + th };
+    return (RECT){ f->width - S(12), ty, f->width - S(8), ty + th };
 }
 
 static int tray_flyout_hit(const TRAY_FLYOUT *f, POINT pt)
 {
-    if (f->scroll_max > 0 && pt.x >= f->width - S(10))
+    if (f->scroll_max > 0 && pt.x >= f->width - S(20))
         return TRAY_HIT_SCROLLBAR;
     POINT cp = { pt.x, pt.y + f->scroll_y };
     if (f->reset_on) {
@@ -1978,7 +2381,8 @@ static void tray_flyout_paint(TRAY_FLYOUT *f, HDC target, int w, int h)
     canvas_text_font(&c, g_font_strong, "LightMonitor",
                      tray_shift_rect(f, (RECT){ tx, pad + S(1), w - pad, pad + S(20) }),
                      DT_LEFT, T.text);
-    canvas_text_font(&c, g_font_small, "v" LIGHTMONITOR_VERSION_ANSI,
+    canvas_text_font(&c, g_font_small,
+                     g_dev ? "v" LIGHTMONITOR_VERSION_ANSI " (DEV)" : "v" LIGHTMONITOR_VERSION_ANSI,
                      tray_shift_rect(f, (RECT){ tx, pad + S(19), w - pad, pad + S(34) }),
                      DT_LEFT, T.text2);
 
@@ -1988,16 +2392,16 @@ static void tray_flyout_paint(TRAY_FLYOUT *f, HDC target, int w, int h)
     boxed(&c, card.left, card.top, card.right, card.bottom, S(8), T.bg, T.border);
     const int top = f->rc_card.top;
     canvas_text_w(&c, g_font_icon_small, L"\uE7F4",
-                  tray_shift_rect(f, (RECT){ cx0, top + S(10), cx0 + S(18), top + S(28) }),
+                  tray_shift_rect(f, (RECT){ cx0, top + S(12), cx0 + S(18), top + S(30) }),
                   DT_CENTER, T.accent);
     canvas_text_font(&c, g_font_strong,
                      g_monitor_name[0] ? g_monitor_name : "Monitor",
-                     tray_shift_rect(f, (RECT){ cx0 + S(22), top + S(10), cx1, top + S(28) }),
+                     tray_shift_rect(f, (RECT){ cx0 + S(22), top + S(12), cx1, top + S(30) }),
                      DT_LEFT | DT_END_ELLIPSIS, T.text);
     const int status_err = strstr(f->status, "fail") || strstr(f->status, "could not") ||
                            strstr(f->status, "No DDC") || strstr(f->status, "not supported");
     canvas_text_font(&c, g_font_small, f->status,
-                     tray_shift_rect(f, (RECT){ cx0, top + S(28), cx1, top + S(44) }),
+                     tray_shift_rect(f, (RECT){ cx0, top + S(30), cx1, top + S(46) }),
                      DT_LEFT | DT_END_ELLIPSIS, status_err ? T.accent : T.text2);
 
     for (int i = 0; i < QUICK_SLIDER_COUNT; i++) {
@@ -2061,7 +2465,7 @@ static void tray_flyout_paint(TRAY_FLYOUT *f, HDC target, int w, int h)
 
     RestoreDC(c.dc, saved);
     if (f->scroll_max > 0) {
-        round_fill(&c, w - S(6), S(4), w - S(2), h - S(4), S(2),
+        round_fill(&c, w - S(12), S(8), w - S(8), h - S(8), S(2),
                    mix_color(T.card, T.border, 0.6));
         RECT th = tray_scroll_thumb(f);
         round_fill(&c, th.left, th.top, th.right, th.bottom, S(2),
@@ -2143,18 +2547,11 @@ static void tray_flyout_scroll_drag(TRAY_FLYOUT *f, int mouse_y)
     f->scroll_y = (int)((long long)ny * f->scroll_max / travel);
 }
 
-static LRESULT CALLBACK tray_flyout_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+/* Real flyout message logic, independent of the HWND: the window proc only
+   binds TRAY_FLYOUT via GWLP_USERDATA, the windowless flow harness calls this
+   directly with fake control state. */
+static LRESULT tray_flyout_dispatch(TRAY_FLYOUT *f, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
-    TRAY_FLYOUT *f = (TRAY_FLYOUT *)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
-    if (msg == WM_NCCREATE) {
-        CREATESTRUCTA *cs = (CREATESTRUCTA *)lp;
-        f = (TRAY_FLYOUT *)cs->lpCreateParams;
-        f->hwnd = hwnd;
-        SetWindowLongPtrA(hwnd, GWLP_USERDATA, (LONG_PTR)f);
-        return TRUE;
-    }
-    if (!f)
-        return DefWindowProcA(hwnd, msg, wp, lp);
     switch (msg) {
     case WM_NCHITTEST:
         return HTCLIENT;
@@ -2327,6 +2724,10 @@ static LRESULT CALLBACK tray_flyout_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 f->confirm_reset = 0;
                 InvalidateRect(hwnd, NULL, FALSE);
             } else {
+                KillTimer(hwnd, TIMER_FLYOUT_APPLY);
+                f->hw_dirty[0] = f->hw_dirty[1] = 0;
+                f->dragging = 0;
+                f->hover = -1;
                 f->done = 1;
                 PostMessageA(hwnd, WM_CLOSE, 0, 0);
             }
@@ -2358,13 +2759,28 @@ static LRESULT CALLBACK tray_flyout_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
+static LRESULT CALLBACK tray_flyout_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    TRAY_FLYOUT *f = (TRAY_FLYOUT *)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
+    if (msg == WM_NCCREATE) {
+        CREATESTRUCTA *cs = (CREATESTRUCTA *)lp;
+        f = (TRAY_FLYOUT *)cs->lpCreateParams;
+        f->hwnd = hwnd;
+        SetWindowLongPtrA(hwnd, GWLP_USERDATA, (LONG_PTR)f);
+        return TRUE;
+    }
+    if (!f)
+        return DefWindowProcA(hwnd, msg, wp, lp);
+    return tray_flyout_dispatch(f, hwnd, msg, wp, lp);
+}
+
 static int show_tray_flyout(HWND owner, POINT anchor)
 {
     static int registered;
     static int open;
     if (open)
         return 0;
-    const char *cls = "LightMonitorTrayFlyout";
+    const char *cls = dev_tray_flyout_class();
     if (!registered) {
         WNDCLASSEXA wc;
         memset(&wc, 0, sizeof(wc));
@@ -2415,7 +2831,7 @@ static int show_tray_flyout(HWND owner, POINT anchor)
     }
 
     (void)owner;
-    HWND hwnd = CreateWindowExA(WS_EX_TOOLWINDOW, cls, "LightMonitor", WS_POPUP | WS_CLIPCHILDREN,
+    HWND hwnd = CreateWindowExA(WS_EX_TOOLWINDOW, cls, dev_app_name(), WS_POPUP | WS_CLIPCHILDREN,
                                 0, 0, f.width, f.height, NULL, NULL, GetModuleHandleA(NULL), &f);
     if (!hwnd)
         return 0;
@@ -2536,7 +2952,7 @@ static void add_tray_icon(HWND hwnd)
     g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAYICON;
     g_nid.hIcon = g_icon_small ? g_icon_small : LoadIconA(NULL, IDI_APPLICATION);
-    lstrcpynA(g_nid.szTip, "LightMonitor", sizeof(g_nid.szTip));
+    lstrcpynA(g_nid.szTip, dev_app_name(), sizeof(g_nid.szTip));
     if (Shell_NotifyIconA(NIM_ADD, &g_nid))
         g_tray_added = 1;
 }
@@ -2557,7 +2973,8 @@ static void unsilence(HWND hwnd)
     g_silent = 0;
     if (!g_tray_added)
         add_tray_icon(hwnd);
-    link_publish_state();
+    if (!g_dev)
+        link_publish_state();
 }
 
 static void create_controls(HWND hwnd)
@@ -2566,18 +2983,18 @@ static void create_controls(HWND hwnd)
     int y = 80;
 
     HWND head_mon = CreateWindowExA(0, "STATIC", "Monitor (hardware)", WS_CHILD | WS_VISIBLE,
-                                     S(28), S(14), S(220), S(18), hwnd,
-                                     (HMENU)(INT_PTR)ID_HEAD_MON, inst, NULL);
+                                    S(28), S(20), S(220), S(18), hwnd,
+                                    (HMENU)(INT_PTR)ID_HEAD_MON, inst, NULL);
     HWND head_drv = CreateWindowExA(0, "STATIC", "Driver (software)", WS_CHILD | WS_VISIBLE,
-                                     S(28), S(398), S(220), S(18), hwnd,
-                                     (HMENU)(INT_PTR)ID_HEAD_DRV, inst, NULL);
+                                    S(28), S(398), S(220), S(18), hwnd,
+                                    (HMENU)(INT_PTR)ID_HEAD_DRV, inst, NULL);
 
     CreateWindowExA(0, "STATIC", "Monitor", WS_CHILD | WS_VISIBLE,
                     S(28), S(46), S(130), S(20), hwnd, NULL, inst, NULL);
     HWND monitor = CreateWindowExA(0, "COMBOBOX", NULL,
                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
                                    CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-                                   S(172), S(40), S(220), S(220), hwnd,
+                                   S(172), S(46), S(220), S(220), hwnd,
                                    (HMENU)(INT_PTR)ID_MONITOR, inst, NULL);
     for (int i = 0; i < g_mon_info_count; i++)
         SendMessageA(monitor, CB_ADDSTRING, 0, (LPARAM)g_mon_infos[i].name);
@@ -2595,7 +3012,7 @@ static void create_controls(HWND hwnd)
         g_trackbars[i] = CreateWindowExA(0, TRACKBAR_CLASSA, NULL,
                                          WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBS_AUTOTICKS |
                                          TBS_HORZ | TBS_FIXEDLENGTH,
-                                         S(20), S(y + 20), S(380), S(22), hwnd,
+                                         S(24), S(y + 20), S(372), S(22), hwnd,
                                          (HMENU)(INT_PTR)sliders[i].id, inst, NULL);
         SendMessageA(g_trackbars[i], TBM_SETTHUMBLENGTH, S(20), 0);
         SendMessageA(g_trackbars[i], TBM_SETRANGE, TRUE, MAKELONG(0, 100));
@@ -2633,7 +3050,7 @@ static void create_controls(HWND hwnd)
         g_combo_proc = subclass(combos[i], combo_proc);
     }
 
-    y = 428;
+    y = 432;
     for (int i = 0; i < SW_COUNT; i++) {
         CreateWindowExA(0, "STATIC", sw_sliders[i].label, WS_CHILD | WS_VISIBLE,
                         S(28), S(y), S(200), S(20), hwnd, NULL, inst, NULL);
@@ -2643,7 +3060,7 @@ static void create_controls(HWND hwnd)
         g_sw_trackbars[i] = CreateWindowExA(0, TRACKBAR_CLASSA, NULL,
                                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBS_AUTOTICKS |
                                             TBS_HORZ | TBS_FIXEDLENGTH,
-                                            S(20), S(y + 20), S(380), S(22), hwnd,
+                                            S(24), S(y + 20), S(372), S(22), hwnd,
                                             (HMENU)(INT_PTR)sw_sliders[i].id, inst, NULL);
         int range = sw_sliders[i].max - sw_sliders[i].min;
         SendMessageA(g_sw_trackbars[i], TBM_SETTHUMBLENGTH, S(20), 0);
@@ -2662,25 +3079,25 @@ static void create_controls(HWND hwnd)
 
     HWND reset_sw = CreateWindowExA(0, "BUTTON", "Reset",
                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                    S(326), S(394), S(66), S(26), hwnd,
+                                    S(326), S(398), S(66), S(26), hwnd,
                                     (HMENU)(INT_PTR)ID_SW_RESET, inst, NULL);
     EnableWindow(reset_sw, g_mag_ok);
     g_button_proc = subclass(reset_sw, button_proc);
 
     HWND startup = CreateWindowExA(0, "BUTTON", "Start on startup (minimized)",
                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                   S(28), S(662), S(244), S(26), hwnd,
+                                   S(28), S(676), S(244), S(26), hwnd,
                                    (HMENU)(INT_PTR)ID_STARTUP, inst, NULL);
     g_button_proc = subclass(startup, button_proc);
 
     HWND refresh = CreateWindowExA(0, "BUTTON", "Refresh",
                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                   S(280), S(662), S(120), S(26), hwnd, (HMENU)ID_REFRESH, inst, NULL);
+                                   S(280), S(676), S(120), S(26), hwnd, (HMENU)ID_REFRESH, inst, NULL);
     g_button_proc = subclass(refresh, button_proc);
 
     g_status = CreateWindowExA(0, "STATIC", "Starting...",
                                WS_CHILD | WS_VISIBLE | SS_LEFT,
-                               S(28), S(696), S(364), S(24), hwnd, (HMENU)ID_STATUS, inst, NULL);
+                               S(28), S(710), S(364), S(24), hwnd, (HMENU)ID_STATUS, inst, NULL);
 
     for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
         SendMessageA(child, WM_SETFONT, (WPARAM)g_font, TRUE);
@@ -2716,17 +3133,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (!g_silent)
             add_tray_icon(hwnd);
         refresh_all(hwnd);
-        if (!apply_software_color(-1)) {
-            for (int i = 0; i < SW_COUNT; i++) {
-                EnableWindow(g_sw_trackbars[i], FALSE);
-                EnableWindow(g_sw_values[i], FALSE);
-            }
-            EnableWindow(GetDlgItem(hwnd, ID_SW_RESET), FALSE);
-            if (g_mon_ok && g_ddc_ok)
-                set_status("Ready - driver color unavailable");
+        if (!apply_software_color(-1))
+            software_color_controls_available(hwnd, 0);
+        if (!g_dev) {
+            SetTimer(hwnd, TIMER_LINK, 300, NULL);
+            link_tick(hwnd);
         }
-        SetTimer(hwnd, TIMER_LINK, 300, NULL);
-        link_tick(hwnd);
         return 0;
 
     case WM_SYSCOMMAND:
@@ -2737,6 +3149,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
 
     case WM_HSCROLL:
+        if (!lp || !IsWindowEnabled((HWND)lp))
+            return 0;
         for (int i = 0; i < SLIDER_COUNT; i++) {
             if ((HWND)lp == g_trackbars[i]) {
                 update_value_label(i, (int)SendMessageA(g_trackbars[i], TBM_GETPOS, 0, 0));
@@ -2769,6 +3183,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_TIMER:
         if (wp == TIMER_LINK) {
+            if (g_dev)
+                return 0;
             link_tick(hwnd);
             /* Poll commands every 300 ms while visible, but only once a
                second while hidden in the tray; the state publish itself
@@ -2814,8 +3230,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 save_selected_monitor();
                 open_monitor(sel);
                 char title[160];
-                wsprintfA(title, "LightMonitor - %s",
-                          g_monitor_name[0] ? g_monitor_name : "Monitor");
+                make_main_title(title, sizeof(title));
                 SetWindowTextA(hwnd, title);
                 refresh_all(hwnd);
             }
@@ -2836,6 +3251,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (id == ID_SW_RESET) {
+            if (!g_mag_ok)
+                return 0;
             for (int i = 0; i < SW_COUNT; i++) {
                 g_sw_vals[i] = sw_sliders[i].def;
                 SendMessageA(g_sw_trackbars[i], TBM_SETPOS, TRUE,
@@ -2983,6 +3400,8 @@ static void ensure_shortcut(int csidl)
 
 static void ensure_shortcuts(void)
 {
+    if (g_dev)
+        return; /* DEV gate: no shortcut writes */
     ensure_shortcut(CSIDL_DESKTOPDIRECTORY);
     ensure_shortcut(CSIDL_PROGRAMS);
 }
@@ -2990,6 +3409,21 @@ static void ensure_shortcuts(void)
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 {
     (void)prev;
+    /* DEV must be resolved before --service / mutex / class / registry handling. */
+    int dev_mode = dev_exe_name_is_dev() ||
+                   dev_cmdline_has_flag(cmdline, "--dev");
+    dev_apply_identity(dev_mode);
+    if (g_dev && !dev_identity_valid()) {
+        /* Fail closed: never fall back to the installed app's identity. */
+        MessageBoxA(NULL,
+                    "LightMonitor DEV could not resolve its isolated identity. "
+                    "Aborting instead of touching the installed app's data.",
+                    "LightMonitor DEV", MB_ICONERROR | MB_OK);
+        return 1;
+    }
+    if (dev_aumid())
+        SetCurrentProcessExplicitAppUserModelID(dev_aumid());
+
     int want_service = cmdline && strstr(cmdline, "--service") != NULL;
     int explicit_window = cmdline && strstr(cmdline, "--window") != NULL;
     int explicit_minimized = cmdline && strstr(cmdline, "--minimized") != NULL;
@@ -3001,12 +3435,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 
     /* Single UI instance: a second launch restores the running window
        (including one hidden at sign-in or in the tray) and exits. */
-    HANDLE ui_mutex = CreateMutexA(NULL, TRUE, UI_INSTANCE_MUTEX);
+    HANDLE ui_mutex = CreateMutexA(NULL, TRUE, dev_ui_mutex());
     if (ui_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         CloseHandle(ui_mutex);
         if (!explicit_minimized && !start_silent) {
             HWND existing = NULL;
-            for (int i = 0; i < 50 && !(existing = FindWindowA("LightMonitorWindow", NULL)); i++)
+            for (int i = 0; i < 50 && !(existing = FindWindowA(dev_main_class(), NULL)); i++)
                 Sleep(10);
             if (existing) {
                 /* The direct show is instant; the LightLink command makes a
@@ -3017,13 +3451,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
                     AllowSetForegroundWindow(existing_pid);
                 PostMessageA(existing, WM_APP_SHOW, 0, 0);
                 show_main_window(existing);
-                lightlink_send_command(LIGHTLINK_APP_KEY, "show_window", NULL);
+                if (!g_dev)
+                    lightlink_send_command(LIGHTLINK_APP_KEY, "show_window", NULL);
             }
         }
         return 0;
     }
 
-    lightlink_init(LIGHTLINK_APP_KEY);
+    if (!g_dev)
+        lightlink_init(LIGHTLINK_APP_KEY);
 
     SetProcessDPIAware(); /* sharp text on scaled displays */
     HDC screen = GetDC(NULL);
@@ -3071,8 +3507,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     ensure_shortcuts();
 
     char title[160];
-    wsprintfA(title, "LightMonitor - %s",
-              g_monitor_name[0] ? g_monitor_name : "Monitor");
+    make_main_title(title, sizeof(title));
 
     g_msg_taskbar_created = RegisterWindowMessageA("TaskbarCreated");
 
@@ -3090,13 +3525,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     wc.hIcon = g_icon_big;
     wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
     wc.hbrBackground = NULL;
-    wc.lpszClassName = "LightMonitorWindow";
+    wc.lpszClassName = dev_main_class();
     if (!RegisterClassA(&wc))
         return 1;
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
                   WS_THICKFRAME | WS_CLIPCHILDREN;
-    RECT rc = { 0, 0, S(420), S(742) };
+    RECT rc = { 0, 0, S(420), S(760) };
     AdjustWindowRect(&rc, style, FALSE);
 
     HWND hwnd = CreateWindowExA(0, wc.lpszClassName, title, style,
