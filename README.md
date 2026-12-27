@@ -41,7 +41,14 @@ Starts hidden in the tray. Single-click the tray icon for the quick panel, doubl
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/main-window.png" alt="LightMonitor main window" width="360">
+  <img src="docs/screenshots/demo.gif" alt="LightMonitor hardware and software color sliders" width="420">
+</p>
+<p align="center">
+  <img src="docs/screenshots/main-window.png" alt="LightMonitor main window" width="340">
+  <img src="docs/screenshots/tray.png" alt="LightMonitor tray quick panel" width="300">
+</p>
+<p align="center">
+  <img src="docs/screenshots/collage.png" alt="LightMonitor main window and tray quick panel" width="760">
 </p>
 
 ## Compatibility
