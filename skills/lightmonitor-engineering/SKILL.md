@@ -5,7 +5,7 @@ description: Work on LightMonitor's Win32 DDC/CI GUI/CLI, tray, startup, shortcu
 
 # LightMonitor Engineering
 
-Module map and commands: `AGENTS.md` (only home). Phases/Safe testing and elevated UI QA method: canonical sections in `windows_tools\AGENTS.md`; precedence/context-zoom: global `AGENTS.md`. This skill carries only LightMonitor invariants, shared state and its QA profile.
+Module map and commands: `AGENTS.md` (only home). Phases/Safe testing and elevated UI QA method: canonical sections in `windows_tools\AGENTS.md`; precedence/context-zoom: global `AGENTS.md`. This skill carries only LightMonitor invariants, shared state and its QA profile. Lean QA default per edit: one build/test pass and, for a UI change, inspect only the changed surface (at most 1-2 captures); rely on existing regression assertions; full matrices, pixel sweeps and coverage audits are pre-release only. Never weaken or delete a test to pass.
 
 ## Shared state (delta over canonical context zoom)
 
