@@ -30,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 
 #define MAX_PHYS_MONITORS 16
 #define DESC_LEN 128
@@ -94,8 +95,123 @@ static BOOL CALLBACK collect_cb(HMONITOR h, HDC hdc, LPRECT rc, LPARAM data)
     return TRUE;
 }
 
+/* ---------------- DEV sandbox wall (fake dxva2 backend) ----------------
+   A copy named *-DEV.* or an invocation with --dev fills the same p* table
+   with these in-memory fakes instead of dxva2.dll: no LoadLibrary, no real
+   monitor enumeration, no VCP reads/writes. */
+static int g_dev;
+static DWORD g_fake_vcp[256];
+static const char *kFakeCaps = "(capabilities) vcp(10 12 14 16 18 1A 60) mccs_ver(2.2)";
+#define FAKE_MON_COUNT 2
+
+static int dev_path_is_dev(const char *path)
+{
+    char up[1024];
+    DWORD i;
+    if (!path)
+        return 0;
+    lstrcpynA(up, path, sizeof(up));
+    for (i = 0; up[i]; i++)
+        up[i] = (char)toupper((unsigned char)up[i]);
+    return strstr(up, "-DEV.") != NULL;
+}
+
+static void dev_fake_reset(void)
+{
+    memset(g_fake_vcp, 0, sizeof(g_fake_vcp));
+    g_fake_vcp[0x10] = 80;
+    g_fake_vcp[0x12] = 60;
+    g_fake_vcp[0x16] = 55;
+    g_fake_vcp[0x18] = 50;
+    g_fake_vcp[0x1A] = 48;
+    g_fake_vcp[0x14] = 11;
+    g_fake_vcp[0x60] = 17;
+}
+
+static BOOL WINAPI fake_enum_monitors(HDC hdc, LPCRECT rc, MONITORENUMPROC proc, LPARAM data)
+{
+    (void)hdc; (void)rc;
+    return proc ? proc((HMONITOR)(INT_PTR)1, NULL, NULL, data) : FALSE;
+}
+
+static BOOL WINAPI fake_get_count(HMONITOR h, LPDWORD count)
+{
+    (void)h;
+    if (!count)
+        return FALSE;
+    *count = FAKE_MON_COUNT;
+    return TRUE;
+}
+
+static BOOL WINAPI fake_get_phys(HMONITOR h, DWORD count, PHYS_MON *arr)
+{
+    (void)h;
+    if (!arr || count == 0)
+        return FALSE;
+    memset(arr, 0, sizeof(*arr) * count);
+    arr[0].handle = (HANDLE)(INT_PTR)1;
+    lstrcpyW(arr[0].desc, L"FakeMon 27 4K UHD");
+    if (count > 1) {
+        arr[1].handle = (HANDLE)(INT_PTR)2;
+        lstrcpyW(arr[1].desc, L"FakeMon 24 FHD");
+    }
+    return TRUE;
+}
+
+static BOOL WINAPI fake_destroy_phys(DWORD count, PHYS_MON *arr)
+{
+    (void)count; (void)arr;
+    return TRUE;
+}
+
+static BOOL WINAPI fake_get_vcp(HANDLE h, BYTE code, LPVOID type, LPDWORD cur, LPDWORD max)
+{
+    (void)h; (void)type;
+    if (cur) *cur = g_fake_vcp[code];
+    if (max) *max = 100;
+    return TRUE;
+}
+
+static BOOL WINAPI fake_set_vcp(HANDLE h, BYTE code, DWORD value)
+{
+    (void)h;
+    g_fake_vcp[code] = value;
+    return TRUE;
+}
+
+static BOOL WINAPI fake_caps_len(HANDLE h, LPDWORD len)
+{
+    (void)h;
+    if (!len)
+        return FALSE;
+    *len = (DWORD)strlen(kFakeCaps) + 1;
+    return TRUE;
+}
+
+static BOOL WINAPI fake_caps_reply(HANDLE h, LPSTR buf, DWORD len)
+{
+    (void)h;
+    if (!buf || len == 0)
+        return FALSE;
+    lstrcpynA(buf, kFakeCaps, (int)len);
+    return TRUE;
+}
+
 static int load_api(void)
 {
+    if (g_dev) {
+        dev_fake_reset();
+        pEnumMonitors = fake_enum_monitors;
+        pGetCount     = fake_get_count;
+        pGetPhys      = fake_get_phys;
+        pDestroy      = fake_destroy_phys;
+        pGetVcp       = fake_get_vcp;
+        pSetVcp       = fake_set_vcp;
+        pCapsLen      = fake_caps_len;
+        pCapsReply    = fake_caps_reply;
+        pEnumMonitors(NULL, NULL, collect_cb, 0);
+        return 1;
+    }
     HMODULE dxva = LoadLibraryA("dxva2.dll");
     HMODULE user = LoadLibraryA("user32.dll");
     if (!dxva || !user)
@@ -316,6 +432,23 @@ static int cmd_show(const PHYS_MON *m)
 
 int main(int argc, char **argv)
 {
+    /* DEV resolves before any dxva2 load: exe name marker or --dev token. */
+    {
+        char exe[MAX_PATH];
+        DWORD n = GetModuleFileNameA(NULL, exe, sizeof(exe));
+        g_dev = (n > 0 && n < sizeof(exe) && dev_path_is_dev(exe)) ? 1 : 0;
+        int out = 1;
+        for (int i = 1; i < argc; i++) {
+            if (strcmp(argv[i], "--dev") == 0) {
+                g_dev = 1;
+                continue;
+            }
+            argv[out++] = argv[i];
+        }
+        argc = out;
+    }
+    if (g_dev)
+        fprintf(stderr, "LightMonitor CLI (DEV): in-memory fake monitor, no hardware access\n");
     if (!load_api()) {
         fprintf(stderr, "could not load dxva2.dll\n");
         return 1;
