@@ -1,59 +1,79 @@
-# LightMonitor - Agent Guide
+# LightMonitor — Repo Agent Rules
 
-Tiny portable Win32 GUI + CLI controlling physical monitors over DDC/CI (VESA MCCS) via dynamically loaded `dxva2.dll`; optional all-users Win32 installer (`%ProgramFiles%\LightMonitor`, UAC). The app itself is per-user: no service, driver or admin rights.
+Extends global (`~/.config/opencode/AGENTS.md`) and workspace (`windows_tools/AGENTS.md`).
+Read `docs/agents/memory.md` first and update it at task close.
 
-Standalone in any clone: the condensed safety/delivery below is operative alone; full canonical phases/Safe testing and elevated UI QA live in `windows_tools\AGENTS.md`, precedence/context-zoom/generic rules in the global `AGENTS.md` — never soften them, fix conflicts in the same task.
+## Purpose and architecture
 
-## Safety & delivery (condensed, not softened)
+- Portable Win32 GUI + CLI for physical monitors via DDC/CI (VESA MCCS) with `dxva2.dll`
+  loaded dynamically; optional software color layer via `magnification.dll`. C for app/CLI/
+  tests (Win32 ANSI APIs); C++17 installer (DirectWrite/GDI+). No admin/service/driver in app;
+  installer elevates internally.
+- `src/lightmonitor.c`: GUI, DDC layer, software color, startup/shortcuts, LightLink, DEV
+  sandbox (single large file).
+- `src/lightmonitor-cli.c`: standalone CLI sharing the DDC layer; `--dev` supported.
+- `src/lightlink.c/.h`: vendored file bus (`%LOCALAPPDATA%\LightSuite\link\state\monitor.state`,
+  `cmd\monitor\*.cmd`, atomic rename).
+- `src/app_version.h`: single version source. `src/setup/`: installer/uninstaller with
+  embedded payload and `src/setup/ui/*`.
+- `src/tests/test_pure.c` includes `../lightmonitor.c` textually (renames `WinMain`);
+  `src/tests/render_windows.c` intercepts Win32 macros before including `lightmonitor.c` to
+  build the windowless harness.
 
-- Phase 1 (default): investigation, tests, subagents, audits, docs-only — no launch/close/kill/elevate/install/schedule, no synthetic input or UAC, no touching the live session; pure tests, static review, temp-isolated sandbox only; report what was not verified live.
-- Phase 2 (parent session only, code change, user present/on explicit request): ends with the latest build running for the user **per the recipe below**, verified by process/window + SHA256 vs `build\` — never a stale copy. Subagents/docs/audit stop at phase 1 (build + checks + unverified report).
-- Hardware protection: phase 1 never writes DDC/CI or software-color values; phase 2 records the original, restores it after, asserts read-back; unsupported/unrestorable = `BLOCKED`, never PASS.
-- Git/language: never commit/push/tag/publish unless asked (Conventional Commits, English). Chat in Spanish; code, docs and artifacts in English.
-- Tests by phase: iterating = compile only (`app-only` fast path) + pure test exe when pure logic changed; full gate only at pre-release/release; delivery = build/tests + verify hash. Report actual output; say plainly if a check was not run or failed.
+## Build, tests, and harness
 
-## Commands
+- Build: `scripts\build.bat` (full: app, CLI, tests, render, setup) or
+  `scripts\build.bat app-only` (fast iteration, skips setup; not a full build).
+- Full build runs `build\LightMonitor-tests.exe` and fails unless it prints
+  `TESTS_OK passed=7`; ends `BUILD_OK`.
+- Outputs: `build\LightMonitor.exe`, `LightMonitor-DEV.exe`, `LightMonitor-cli.exe`,
+  `LightMonitor-tests.exe`, `test_render.exe`, `LightMonitorSetup.exe`.
+- Harness (`build\test_render.exe`, fake backend/state, no real DDC/magnification/registry):
+  - `--render <out_dir> [main|tray|all]` (default 1 pass light-96; `all` = full matrix).
+  - `--flows <out_dir> [flow] [light-96|dark-96|light-144|dark-144|all]` (flows: `main-hw`,
+    `main-preset-input`, `main-software`, `main-monitor-startup`, `main-states`,
+    `tray-gestures`, `tray-reset-rows`, `tray-scroll-states`; default `light-96`).
+  - Prints `RENDER_DONE`, `FLOWS_DONE`, `FLOWS_NOT_COVERED`; no `--qa`/`--all` flags.
+- CLI exit codes: 0 ok, 1 dxva2/0 monitors/unknown feature/invalid number, 2 VCP no response
+  or set failure (note: `help`/`features`/`list`/`caps` still enumerate monitors first).
+- No release script or CI workflow exists in the repo; `dist\` packaging/sha256 is manual.
 
-| Command | Purpose |
-|---|---|
-| `scripts\build.bat` | Build `build\LightMonitor.exe`, copies it to `build\LightMonitor-DEV.exe` (warn-not-fail if locked), builds CLI, `test_render.exe`, `LightMonitor-tests.exe` and runs the pure tests (`TESTS_OK`), then `LightMonitorSetup.exe`; `app-only` skips setup |
-| `build\LightMonitor-tests.exe` | Tests-only pure logic: DEV detection/identity/fail-closed, fake dxva2 backend wall, DEV gates, `caps_parse` (no window, no registry writes); wired into `scripts\build.bat` |
-| `build\LightMonitor-cli.exe list` / `features` / `caps` / `help` | List monitors / feature names+codes / capabilities / usage |
-| `build\LightMonitor-cli.exe <feature> [value]` / `get\|set <code>` | Read/write a DDC/CI feature (prod only; add `--dev` for the fake backend) |
-| `build\test_render.exe --render build\qa\renders [main\|tray]` | Tests-only windowless PNG renders with fake state (no DDC/CI/window); rules in the engineering skill |
-| `build\test_render.exe --flows build\qa\flows [flow] [light-96\|dark-96\|light-144\|dark-144\|all]` | Tests-only windowless flow harness (DEV fake backend + fake controls/registry, no window/input); PASS/FAIL per assertion + PNG per step; default variant `light-96` |
+## DEV sandbox and safety
 
-## Module map
+- `g_dev` resolved in `WinMain` from `-DEV.` in exe name or exact `--dev` token before
+  AUMID/mutex/class/registry/`--service`; `dev_identity_valid()` fail-closed with MessageBox +
+  exit 1. Never fall back to production identity.
+- DEV: `HKCU\Software\LightMonitor-DEV`, mutex `Local\LightMonitor-DEV.UI`/`.ColorService`,
+  classes/AUMID/titles with DEV suffix; fake backend (2 fake monitors) and software fake.
+- DEV walls: never load `dxva2.dll` or `magnification.dll`, no real Run key writes, no
+  shortcuts, no LightLink, no real `--service`, startup changes in memory only. Any new Win32
+  API or side effect must have a `g_dev` guard and assertion in `test_pure.c`.
+- App never elevates or writes HKLM; only `src/setup/setup.cpp` elevates. No hardcoded user
+  paths/drive letters: use `GetModuleFileName*`, `SHGetSpecialFolderPathW`,
+  `HKCU\Software\LightMonitor(-DEV)`.
+- Never run production `LightMonitor.exe` or the installed copy in agent tests; only
+  `LightMonitor-DEV.exe`/`--dev` under parent phase-2 permission. Never touch `dist/` or
+  tag/bump version without explicit request.
 
-- `src\lightmonitor.c` — single-file Win32 GUI: owner-drawn UI, tray flyout, resident `--service` color helper, per-user startup/shortcuts.
-- `src\lightmonitor-cli.c` — standalone CLI with the same DDC/CI layer.
-- `src\lightlink.*` — vendored LightLink bus (canonical protocol: `LightSuite\AGENTS.md`); publishes `monitor` state and drains `monitor` commands on the UI thread, failures silent/non-blocking.
-- `src\app_version.h` — single version source; `resources\LightMonitorSetup.rc` derives FILEVERSION/strings, `src\setup\setup.manifest` mirrors `MAJOR.MINOR.PATCH.0`.
-- `resources\lightmonitor.rc` + `resources\lightmonitor.ico` — app icon.
-- `src\setup\setup.cpp` + `src\setup\ui\*` + `resources\LightMonitorSetup.rc` + `src\setup\setup.manifest` — self-contained installer/uninstaller: embeds `build\LightMonitor.exe` as RCDATA 501, UAC + `--auto`, Program Files, HKLM Uninstall, shortcuts with `--window`, SYSTEM CHECK (video driver + monitor/DDC/CI), Finish launches the installed app `--window` unelevated via shell token (no auto-launch before Finish).
-- `src\tests\test_pure.c` — pure test executable (`LightMonitor-tests.exe`); `src\tests\render_windows.c` — windowless renders + flow harness (`test_render.exe`).
-- `scripts\build.bat` — `gcc -O2 -Wall -Wextra -mwindows` (+g++/windres for setup), outputs to `build\`, runs the pure tests, ends with `BUILD_OK`.
+## Invariants
 
-## DEV sandbox (agent build - never the prod copy)
-
-`build\LightMonitor-DEV.exe` is the agents' own sandbox: same binary as `build\LightMonitor.exe`, detected at startup by exe name (`-DEV.`) or the `--dev` token, resolved before AppUserModelID/mutex/class/registry/`--service`; fail-closed (aborts instead of falling back to prod identity). Isolated: `HKCU\Software\LightMonitor-DEV` (only store; no files), mutexes `Local\LightMonitor-DEV.UI`/`.ColorService`, classes `LightMonitorWindow-DEV`/`LightMonitorTrayFlyout-DEV`, AUMID `LightSuite.LightMonitor-DEV`, title `LightMonitor - <monitor> (DEV)`, flyout caption and tray tip `LightMonitor v<version> (DEV)`, flyout header `v<version> (DEV)`.
-
-- Walls (`dev_*`/`g_dev` guards in `src\lightmonitor.c`, fake backend `fake_*`): `dxva2.dll` is never loaded — enumeration, open, caps and every VCP get/set only reach the in-memory fake (2 fake monitors; any non-fake `p*` pointer is refused); `magnification.dll`/the desktop color helper are never touched (driver sliders are an in-memory/DEV-key fake driver); startup checkbox toggles in memory only (Run key never read/written); no shortcuts, no LightLink bus, no elevation. CLI `--dev` or a `*-DEV.*` copy uses the same fake backend (no dxva2).
-- Only the parent session (phase 2) launches the DEV copy, one instance, minimized; subagents never launch it and never touch the prod/installed copy. Windowless tests/flows use fake state and do not launch DEV.
-- `--flows` runs with the real DEV fake backend plus a fake control/window/registry layer; it never covers native combo dropdown lists, MessageBox, real tray icon/context menu, window chrome/placement/OS input, `show_tray_flyout` positioning, LightLink, real DDC/CI hardware or the real Magnification effect (printed as `FLOWS_NOT_COVERED`).
-
-## Repo invariants
-
-- Behavior contracts, shared state, UI rules, QA profile and CLI exit codes: only home is `skills\lightmonitor-engineering\SKILL.md`.
-- No hardcoded user paths/drive letters — `GetModuleFileName`, `SHGetSpecialFolderPathW`, `HKCU`, repo-relative paths. App never requires admin (installer alone elevates); binary small, dependency-free, no external runtime libs.
-- DDC/CI failures show a clear message and never crash.
-
-## Delivery recipe (phase 2 only)
-
-Stop any running instance, rebuild with `scripts\build.bat`, relaunch non-elevated `build\LightMonitor.exe --window` from a non-elevated shell (desktop shell token if the shell is elevated), leave it open, and verify process + main-window title/version + SHA256 vs `build\`. If launch or a check is blocked, report the actual output and which build/version remains running.
-
-## Skills & docs
-
-- `skills\lightmonitor-engineering\SKILL.md` — invariants, shared state, UI rules, QA profile, CLI asserts.
-- No dedicated UI/QA/release skill: packaging is `scripts\build.bat` (also builds `LightMonitorSetup.exe`); never publish/tag unless explicitly asked.
-- `docs\memory.md` — short non-normative index; promote lasting invariants to this file or the skill.
+- Persisted app settings: `HKCU\Software\LightMonitor` values `Monitor`, `StartupTray`
+  (DWORD), `TrayMiniLayout` (DWORD default 1), software `ColorTemp/Brightness/Hue/Contrast/
+  Saturation`. Run key `...\Run\LightMonitor` is always present and refreshed at launch
+  (`--service --minimized` when checked, `--service` otherwise); legacy `MonitorControl`
+  removed; shortcuts `LightMonitor.lnk` rewritten each launch with `--window` (forbidden in DEV).
+- Software color helper `--service` uses mutex `Local\LightMonitor.ColorService`, arms
+  `RegNotifyChangeKeyValue` before reload, survives UI close, restores `g_mag_base` and exits
+  when defaults return; software color is desktop-global, test restoration.
+- Single instance `Local\LightMonitor.UI` restores existing window; duplicate
+  `--service --minimized`/`--silent` exits silently. `--silent` hides window/tray until
+  `show_window`; LightLink timer 300 ms visible / 1000 ms hidden.
+- Clamps: bright/contrast 0–100, temperature 4000–10000 K (100 K snap), bright sw -100..100,
+  hue -30..30, contrast/saturation 0..200; DDC retries 5×80 ms; handle 0 valid; up to 16
+  monitors; unsupported VCPs disabled from caps. Tray reset requires inline Yes.
+- Keep test seams/signatures used by `test_pure.c` and `render_windows.c` (`dev_*`, `fake_*`,
+  `startup_*`, `tray_flyout_dispatch`, `track_proc`, `wnd_proc`, `apply_slider`,
+  `refresh_all`, `caps_parse`) and `static` linkage; UI changes must keep harness working and
+  update `docs\qa-coverage.md`.
+- Version bump requires coordinated `src\app_version.h`, `src\setup\setup.manifest`
+  (`X.Y.Z.0`), and tag `vX.Y.Z` (manual; no workflow). Never hardcode version elsewhere.
