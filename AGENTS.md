@@ -10,7 +10,7 @@ Standalone in any clone: the condensed safety/delivery below is operative alone;
 - Phase 2 (parent session only, code change, user present/on explicit request): ends with the latest build running for the user **per the recipe below**, verified by process/window + SHA256 vs `build\` — never a stale copy. Subagents/docs/audit stop at phase 1 (build + checks + unverified report).
 - Hardware protection: phase 1 never writes DDC/CI or software-color values; phase 2 records the original, restores it after, asserts read-back; unsupported/unrestorable = `BLOCKED`, never PASS.
 - Git/language: never commit/push/tag/publish unless asked (Conventional Commits, English). Chat in Spanish; code, docs and artifacts in English.
-- Tests by phase: iterating = compile only (`app-only` fast path) + pure test exe when pure logic changed; full gate only at phase 2/pre-release/release. Report actual output; say plainly if a check was not run or failed.
+- Tests by phase: iterating = compile only (`app-only` fast path) + pure test exe when pure logic changed; full gate only at pre-release/release; delivery = build/tests + verify hash. Report actual output; say plainly if a check was not run or failed.
 
 ## Commands
 
