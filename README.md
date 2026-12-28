@@ -9,6 +9,9 @@
   <a href="#building"><img src="https://img.shields.io/badge/C-language-00599C?style=for-the-badge&logo=c&logoColor=white" alt="C"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/LightSuite/LightMonitor?style=for-the-badge&color=blue" alt="MIT License"></a>
 </p>
+<p align="center">
+  <img src="docs/screenshots/demo.gif" alt="LightMonitor hardware and software color sliders" width="420">
+</p>
 
 ## What it is
 
@@ -21,6 +24,16 @@ Monitor OSD menus are painful, and rotation through them for every input change 
 ## Inspiration
 
 The VESA MCCS/DDC-CI standard itself: the monitor already implements the protocol, no vendor tool needed.
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/main-window.png" alt="LightMonitor main window" width="340">
+  <img src="docs/screenshots/tray.png" alt="LightMonitor tray quick panel" width="300">
+</p>
+<p align="center">
+  <img src="docs/screenshots/collage.png" alt="LightMonitor main window and tray quick panel" width="760">
+</p>
 
 ## Features
 
@@ -37,19 +50,6 @@ From [Releases](https://github.com/LightSuite/LightMonitor/releases/latest): run
 ## Usage
 
 Starts hidden in the tray. Single-click the tray icon for the quick panel, double-click for the full window, `--window` opens it immediately. Check **Start on startup (minimized)** to also start the tray UI at sign-in; the hidden color helper always starts at sign-in so saved software color stays applied.
-
-## Screenshots
-
-<p align="center">
-  <img src="docs/screenshots/demo.gif" alt="LightMonitor hardware and software color sliders" width="420">
-</p>
-<p align="center">
-  <img src="docs/screenshots/main-window.png" alt="LightMonitor main window" width="340">
-  <img src="docs/screenshots/tray.png" alt="LightMonitor tray quick panel" width="300">
-</p>
-<p align="center">
-  <img src="docs/screenshots/collage.png" alt="LightMonitor main window and tray quick panel" width="760">
-</p>
 
 ## Compatibility
 
