@@ -1,1 +1,33 @@
+#include <windows.h>
+#include "../src/app_version.h"
+
 1 ICON "lightmonitor.ico"
+1 24 "../src/app.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION LIGHTMONITOR_VERSION_MAJOR, LIGHTMONITOR_VERSION_MINOR, LIGHTMONITOR_VERSION_PATCH, 0
+PRODUCTVERSION LIGHTMONITOR_VERSION_MAJOR, LIGHTMONITOR_VERSION_MINOR, LIGHTMONITOR_VERSION_PATCH, 0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "LightMonitor"
+            VALUE "FileDescription", "LightMonitor - monitor control over DDC/CI"
+            VALUE "FileVersion", LIGHTMONITOR_VERSION_ANSI
+            VALUE "InternalName", "LightMonitor"
+            VALUE "OriginalFilename", "LightMonitor.exe"
+            VALUE "ProductName", "LightMonitor"
+            VALUE "ProductVersion", LIGHTMONITOR_VERSION_ANSI
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

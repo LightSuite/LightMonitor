@@ -23,20 +23,25 @@ Read `docs/agents/memory.md` first and update it at task close.
 ## Build, tests, and harness
 
 - Build: `scripts\build.bat` (full: app, CLI, tests, render, setup) or
-  `scripts\build.bat app-only` (fast iteration, skips setup; not a full build).
+  `scripts\build.bat app-only` (fast iteration, skips setup; not a full build). All binaries
+  link `-static -static-libgcc -static-libstdc++`; build guard rejects dynamic
+  libwinpthread/libgcc/libstdc++ imports.
 - Full build runs `build\LightMonitor-tests.exe` and fails unless it prints
-  `TESTS_OK passed=7`; ends `BUILD_OK`.
+  `TESTS_OK passed=11`; ends `BUILD_OK`.
 - Outputs: `build\LightMonitor.exe`, `LightMonitor-DEV.exe`, `LightMonitor-cli.exe`,
   `LightMonitor-tests.exe`, `test_render.exe`, `LightMonitorSetup.exe`.
 - Harness (`build\test_render.exe`, fake backend/state, no real DDC/magnification/registry):
-  - `--render <out_dir> [main|tray|all]` (default 1 pass light-96; `all` = full matrix).
+  - `--render <out_dir> [main|tray|settings|all]` (default 1 pass light-96; `all` = full matrix).
   - `--flows <out_dir> [flow] [light-96|dark-96|light-144|dark-144|all]` (flows: `main-hw`,
     `main-preset-input`, `main-software`, `main-monitor-startup`, `main-states`,
-    `tray-gestures`, `tray-reset-rows`, `tray-scroll-states`; default `light-96`).
+    `tray-gestures`, `tray-reset-rows`, `tray-scroll-states`, `settings-updater`; default
+    `light-96`).
   - Prints `RENDER_DONE`, `FLOWS_DONE`, `FLOWS_NOT_COVERED`; no `--qa`/`--all` flags.
 - CLI exit codes: 0 ok, 1 dxva2/0 monitors/unknown feature/invalid number, 2 VCP no response
   or set failure (note: `help`/`features`/`list`/`caps` still enumerate monitors first).
-- No release script or CI workflow exists in the repo; `dist\` packaging/sha256 is manual.
+- `scripts\release-local.ps1` builds, packages `dist\LightMonitor-v<ver>-win64.zip` and
+  `-setup.exe` with `.sha256` sidecars; `-Install` runs setup elevated unattended and
+  relaunches the installed copy. No CI workflow exists; GitHub release/tag/push stays manual.
 
 ## DEV sandbox and safety
 
@@ -46,8 +51,15 @@ Read `docs/agents/memory.md` first and update it at task close.
 - DEV: `HKCU\Software\LightMonitor-DEV`, mutex `Local\LightMonitor-DEV.UI`/`.ColorService`,
   classes/AUMID/titles with DEV suffix; fake backend (2 fake monitors) and software fake.
 - DEV walls: never load `dxva2.dll` or `magnification.dll`, no real Run key writes, no
-  shortcuts, no LightLink, no real `--service`, startup changes in memory only. Any new Win32
-  API or side effect must have a `g_dev` guard and assertion in `test_pure.c`.
+  shortcuts, no LightLink, no real `--service`, startup changes in memory only, no network /
+  update install (real updater backend refuses; tests inject a local fake backend). Any new
+  Win32 API or side effect must have a `g_dev` guard and assertion in `test_pure.c`.
+- Settings window (`LightMonitor.Settings[-DEV]`, opened from main Settings button / tray):
+  device readiness rows (monitors, DDC/CI VCP probe, software color, standard-user
+  permissions + repair hint; LightAPO-aligned tokens/fonts/cards/buttons) and update flow
+  (Check -> Download & Install,
+  SHA-256 sidecar verified with BCrypt before running setup `--unattended` or extracting
+  portable fallback via `--apply-portable-update` helper). App itself stays asInvoker/unelevated.
 - App never elevates or writes HKLM; only `src/setup/setup.cpp` elevates. No hardcoded user
   paths/drive letters: use `GetModuleFileName*`, `SHGetSpecialFolderPathW`,
   `HKCU\Software\LightMonitor(-DEV)`.
@@ -76,5 +88,6 @@ Read `docs/agents/memory.md` first and update it at task close.
   `startup_*`, `tray_flyout_dispatch`, `track_proc`, `wnd_proc`, `apply_slider`,
   `refresh_all`, `caps_parse`) and `static` linkage; UI changes must keep harness working and
   update `docs\qa-coverage.md`.
-- Version bump requires coordinated `src\app_version.h`, `src\setup\setup.manifest`
-  (`X.Y.Z.0`), and tag `vX.Y.Z` (manual; no workflow). Never hardcode version elsewhere.
+- Version bump requires coordinated `src\app_version.h`, `src\app.manifest`,
+  `src\setup\setup.manifest` (`X.Y.Z.0`), and tag `vX.Y.Z` (manual; no workflow). Never
+  hardcode version elsewhere.

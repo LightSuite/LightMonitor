@@ -289,6 +289,407 @@ static int test_caps_parse(void)
     return ok;
 }
 
+#include <shellapi.h>
+
+static const char *kReleaseJson =
+    "{\"tag_name\":\"v9.9.9\",\"html_url\":\"https://github.com/LightSuite/LightMonitor/releases/tag/v9.9.9\","
+    "\"assets\":["
+    "{\"name\":\"LightMonitor-v9.9.9-win64-setup.exe\",\"browser_download_url\":\"https://github.com/LightSuite/LightMonitor/releases/download/v9.9.9/LightMonitor-v9.9.9-win64-setup.exe\",\"size\":12345},"
+    "{\"name\":\"LightMonitor-v9.9.9-win64-setup.exe.sha256\",\"browser_download_url\":\"https://github.com/LightSuite/LightMonitor/releases/download/v9.9.9/LightMonitor-v9.9.9-win64-setup.exe.sha256\",\"size\":88},"
+    "{\"name\":\"LightMonitor-v9.9.9-win64.zip\",\"browser_download_url\":\"https://github.com/LightSuite/LightMonitor/releases/download/v9.9.9/LightMonitor-v9.9.9-win64.zip\",\"size\":2345},"
+    "{\"name\":\"LightMonitor-v9.9.9-win64.zip.sha256\",\"browser_download_url\":\"https://github.com/LightSuite/LightMonitor/releases/download/v9.9.9/LightMonitor-v9.9.9-win64.zip.sha256\",\"size\":84}"
+    "]}";
+
+static const char *kPortableOnlyJson =
+    "{\"tag_name\":\"v2.0.0\",\"assets\":["
+    "{\"name\":\"LightMonitor-v2.0.0-win64.zip\",\"browser_download_url\":\"https://example/LightMonitor-v2.0.0-win64.zip\",\"size\":100},"
+    "{\"name\":\"LightMonitor-v2.0.0-win64.zip.sha256\",\"browser_download_url\":\"https://example/LightMonitor-v2.0.0-win64.zip.sha256\",\"size\":64}"
+    "]}";
+
+static int test_updater_parse(void)
+{
+    int ok = 1;
+    UPDATER_RELEASE rel;
+    char err[UPDATER_ERROR_MAX] = "";
+    char hex[65];
+
+    EXPECT(updater_compare_versions("1.4.0", "1.3.2") > 0);
+    EXPECT(updater_compare_versions("v1.4.0", "1.4.0") == 0);
+    EXPECT(updater_compare_versions("1.9.9", "1.10.0") < 0);
+    EXPECT(updater_compare_versions("2.0", "2.0.0") == 0);
+    EXPECT(updater_compare_versions("1.4.0", "1.4.1") < 0);
+
+    EXPECT(updater_parse_release_json(kReleaseJson, "1.4.0", &rel, err, sizeof(err)));
+    EXPECT(rel.update_available == 1);
+    EXPECT(strcmp(rel.latest_version, "9.9.9") == 0);
+    EXPECT(strcmp(rel.tag_name, "v9.9.9") == 0);
+    EXPECT(rel.has_setup == 1 && rel.has_portable == 1);
+    EXPECT(strcmp(rel.setup_name, "LightMonitor-v9.9.9-win64-setup.exe") == 0);
+    EXPECT(strcmp(rel.setup_sha_name, "LightMonitor-v9.9.9-win64-setup.exe.sha256") == 0);
+    EXPECT(strstr(rel.setup_url, "/releases/download/v9.9.9/") != NULL);
+    EXPECT(strstr(rel.setup_sha_url, ".sha256") != NULL);
+    EXPECT(rel.setup_size == 12345);
+    EXPECT(strcmp(rel.portable_name, "LightMonitor-v9.9.9-win64.zip") == 0);
+    EXPECT(strcmp(rel.portable_sha_name, "LightMonitor-v9.9.9-win64.zip.sha256") == 0);
+
+    EXPECT(updater_parse_release_json(kReleaseJson, "9.9.9", &rel, err, sizeof(err)));
+    EXPECT(rel.update_available == 0);
+    EXPECT(updater_parse_release_json(kPortableOnlyJson, "1.4.0", &rel, err, sizeof(err)));
+    EXPECT(rel.update_available == 1 && rel.has_setup == 0 && rel.has_portable == 1);
+    EXPECT(strcmp(rel.portable_name, "LightMonitor-v2.0.0-win64.zip") == 0);
+
+    EXPECT(!updater_parse_release_json("{bad", "1.4.0", &rel, err, sizeof(err)));
+    EXPECT(err[0] != '\0');
+    EXPECT(!updater_parse_release_json("{\"assets\":[]}", "1.4.0", &rel, err, sizeof(err)));
+    EXPECT(!updater_parse_release_json("not json", "1.4.0", &rel, err, sizeof(err)));
+
+    EXPECT(updater_parse_sha256_text(
+        "0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789abcdef  file.exe",
+        hex));
+    EXPECT(strcmp(hex, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") == 0);
+    EXPECT(!updater_parse_sha256_text("1234  file.exe", hex));
+    EXPECT(!updater_parse_sha256_text("zz23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", hex));
+    return ok;
+}
+
+typedef struct {
+    const char *json;
+    const char *content;
+    const char *sidecar_override;
+    int download_calls;
+    int setup_calls;
+    int portable_calls;
+    int fail_download;
+    char last_dest[MAX_PATH * 2];
+} FAKE_UPD;
+
+static int fake_http_get_text(void *ctx, const char *url, char **out, size_t *out_len,
+                              char *err, size_t errsz)
+{
+    FAKE_UPD *f = (FAKE_UPD *)ctx;
+    const char *json = f ? f->json : NULL;
+    char *copy;
+    size_t n;
+    (void)url;
+    if (!json) {
+        if (err && errsz) lstrcpynA(err, "fake http disabled", (int)errsz);
+        return 0;
+    }
+    n = strlen(json);
+    copy = (char *)malloc(n + 1);
+    if (!copy)
+        return 0;
+    memcpy(copy, json, n + 1);
+    *out = copy;
+    if (out_len)
+        *out_len = n;
+    return 1;
+}
+
+static char g_fake_asset_sha[65];
+
+static int fake_http_download(void *ctx, const char *url, const char *dest,
+                              void (*progress)(void *pc, int percent), void *pc,
+                              volatile LONG *cancel, char *err, size_t errsz)
+{
+    FAKE_UPD *f = (FAKE_UPD *)ctx;
+    HANDLE h;
+    DWORD wrote = 0;
+    const char *data;
+    size_t len;
+    (void)cancel;
+    f->download_calls++;
+    lstrcpynA(f->last_dest, dest, sizeof(f->last_dest));
+    if (f->fail_download) {
+        if (err && errsz) lstrcpynA(err, "fake download failure", (int)errsz);
+        return 0;
+    }
+    if (progress) {
+        progress(pc, 0);
+        progress(pc, 50);
+        progress(pc, 100);
+    }
+    if (strstr(url, ".sha256") != NULL) {
+        data = f->sidecar_override ? f->sidecar_override : g_fake_asset_sha;
+        len = strlen(data);
+    } else {
+        data = f->content ? f->content : "fake-package";
+        len = strlen(data);
+    }
+    h = CreateFileA(dest, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (err && errsz) lstrcpynA(err, "fake download cannot create file", (int)errsz);
+        return 0;
+    }
+    WriteFile(h, data, (DWORD)len, &wrote, NULL);
+    CloseHandle(h);
+    return 1;
+}
+
+static int fake_sha256(void *ctx, const char *path, char out_hex[65], char *err, size_t errsz)
+{
+    (void)ctx;
+    return updater_real_backend()->sha256_file(NULL, path, out_hex, err, errsz);
+}
+
+static int fake_run_setup(void *ctx, const char *setup_path, char *err, size_t errsz)
+{
+    FAKE_UPD *f = (FAKE_UPD *)ctx;
+    (void)setup_path; (void)err; (void)errsz;
+    f->setup_calls++;
+    return 1;
+}
+
+static int fake_install_portable(void *ctx, const char *zip_path, char *err, size_t errsz)
+{
+    FAKE_UPD *f = (FAKE_UPD *)ctx;
+    (void)zip_path; (void)err; (void)errsz;
+    f->portable_calls++;
+    return 1;
+}
+
+static void fake_backend_fill(UPDATER_BACKEND *b, FAKE_UPD *f)
+{
+    memset(b, 0, sizeof(*b));
+    b->ctx = f;
+    b->http_get_text = fake_http_get_text;
+    b->http_download = fake_http_download;
+    b->sha256_file = fake_sha256;
+    b->run_setup = fake_run_setup;
+    b->install_portable = fake_install_portable;
+}
+
+static int test_updater_verify(void)
+{
+    int ok = 1;
+    UPDATER_BACKEND b;
+    FAKE_UPD f;
+    char dir[MAX_PATH], path[MAX_PATH * 2], sha_path[MAX_PATH * 2], err[UPDATER_ERROR_MAX] = "";
+    char hex[65];
+    DWORD n;
+
+    memset(&f, 0, sizeof(f));
+    fake_backend_fill(&b, &f);
+    n = GetTempPathA(sizeof(dir), dir);
+    EXPECT(n > 0 && n < sizeof(dir));
+    lstrcatA(dir, "LightMonitor-tests-update-");
+    {
+        char suffix[32];
+        wsprintfA(suffix, "%lu", (unsigned long)GetCurrentProcessId());
+        lstrcatA(dir, suffix);
+    }
+    CreateDirectoryA(dir, NULL);
+
+    if (!updater_real_backend()->sha256_file(NULL, "C:\\no-such-file", hex, err, sizeof(err)))
+        EXPECT(err[0] != '\0');
+    f.content = "brand-new-lightmonitor-payload";
+    wsprintfA(path, "%s\\asset.exe", dir);
+    {
+        HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        EXPECT(h != INVALID_HANDLE_VALUE);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD wrote = 0;
+            WriteFile(h, f.content, (DWORD)strlen(f.content), &wrote, NULL);
+            CloseHandle(h);
+        }
+    }
+    EXPECT(updater_real_backend()->sha256_file(NULL, path, g_fake_asset_sha, err, sizeof(err)));
+    EXPECT(strlen(g_fake_asset_sha) == 64);
+    DeleteFileA(path);
+
+    wsprintfA(sha_path, "%s.sha256", path);
+    EXPECT(updater_download_and_verify(&b, "https://example/asset.exe", "https://example/asset.exe.sha256",
+                                       path, NULL, NULL, NULL, err, sizeof(err)));
+    EXPECT(GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES);
+    EXPECT(GetFileAttributesA(sha_path) == INVALID_FILE_ATTRIBUTES);
+    EXPECT(strcmp(g_fake_asset_sha, "") != 0);
+
+    f.sidecar_override =
+        "0000000000000000000000000000000000000000000000000000000000000000  asset.exe";
+    EXPECT(!updater_download_and_verify(&b, "https://example/asset.exe", "https://example/asset.exe.sha256",
+                                        path, NULL, NULL, NULL, err, sizeof(err)));
+    EXPECT(GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES);
+    EXPECT(strstr(err, "SHA-256") != NULL);
+    f.sidecar_override = "not-a-hash";
+    EXPECT(!updater_download_and_verify(&b, "https://example/asset.exe", "https://example/asset.exe.sha256",
+                                        path, NULL, NULL, NULL, err, sizeof(err)));
+    EXPECT(GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES);
+    EXPECT(!updater_download_and_verify(&b, "https://example/asset.exe", "",
+                                        path, NULL, NULL, NULL, err, sizeof(err)));
+    EXPECT(f.download_calls >= 5);
+    DeleteFileA(path);
+    DeleteFileA(sha_path);
+    RemoveDirectoryA(dir);
+
+    /* DEV wall: real network/run backends refuse before touching the network. */
+    EXPECT(dev_apply_identity(1) == 1);
+    {
+        char *text = NULL;
+        size_t len = 0;
+        int down = updater_real_backend()->http_download(NULL, "https://example/x", path, NULL, NULL, NULL,
+                                                         err, sizeof(err));
+        int text_ok = updater_real_backend()->http_get_text(NULL, "https://example/x", &text, &len,
+                                                            err, sizeof(err));
+        int setup_ok = updater_real_backend()->run_setup(NULL, "C:\\no-such-setup.exe", err, sizeof(err));
+        EXPECT(!down && !text_ok && !setup_ok);
+        EXPECT(text == NULL);
+        EXPECT(strstr(err, "DEV") != NULL || strstr(err, "disabled") != NULL);
+    }
+    dev_apply_identity(0);
+    return ok;
+}
+
+static int test_settings_readiness(void)
+{
+    int ok = 1;
+    EXPECT(dev_apply_identity(1) == 1);
+    dev_fake_reset();
+    EXPECT(load_api() == 1);
+    EXPECT(enumerate_monitors() == FAKE_MON_COUNT);
+    EXPECT(open_monitor(0) == 1);
+    init_software_color();
+    settings_refresh_device_check();
+    EXPECT(g_settings.device_bad == 0);
+    EXPECT(strstr(g_settings.device_summary, "Ready") != NULL);
+    EXPECT(strstr(g_settings.device_value[0], "2 detected") != NULL);
+    EXPECT(strstr(g_settings.device_value[1], "Responding") != NULL);
+    EXPECT(g_settings.device_severity[0] == 2 && g_settings.device_severity[1] == 2);
+    EXPECT(g_settings.device_severity[2] == 2 && g_settings.device_severity[3] == 2);
+    EXPECT(strstr(g_settings.device_value[3], "no administrator") != NULL);
+    g_fake_ddc_fail = 1;
+    settings_refresh_device_check();
+    EXPECT(g_settings.device_bad == 1 && g_settings.device_severity[1] == 0);
+    EXPECT(strstr(g_settings.device_hint, "DDC/CI") != NULL);
+    g_fake_ddc_fail = 0;
+    g_mag_ok = 0;
+    settings_refresh_device_check();
+    EXPECT(g_settings.device_severity[2] == 1);
+    g_mag_ok = 1;
+    settings_refresh_device_check();
+    EXPECT(g_settings.device_bad == 0);
+
+    update_test_set_backend(NULL);
+    memset(&g_settings, 0, sizeof(g_settings));
+    settings_set_version();
+    /* Real backend is blocked in DEV: check ends in a clear error, no network. */
+    settings_start_check(NULL);
+    EXPECT(g_settings.state == SET_UPD_ERROR);
+    EXPECT(strstr(g_settings.detail, "DEV") != NULL || strstr(g_settings.detail, "disabled") != NULL);
+    dev_apply_identity(0);
+    return ok;
+}
+
+static int test_settings_update_flow(void)
+{
+    int ok = 1;
+    FAKE_UPD f;
+    UPDATER_BACKEND b;
+    char hex[65];
+    char temp[MAX_PATH], path[MAX_PATH * 2], updir[MAX_PATH * 2];
+    DWORD n;
+    HANDLE h;
+    DWORD wrote = 0;
+
+    EXPECT(dev_apply_identity(1) == 1);
+    dev_fake_reset();
+    EXPECT(load_api() == 1);
+    EXPECT(enumerate_monitors() == FAKE_MON_COUNT);
+    EXPECT(open_monitor(0) == 1);
+    init_software_color();
+    memset(&g_settings, 0, sizeof(g_settings));
+    settings_set_version();
+    settings_refresh_device_check();
+
+    /* Sidecar hash is the real SHA-256 of the fake asset content. */
+    memset(&f, 0, sizeof(f));
+    fake_backend_fill(&b, &f);
+    f.json = kReleaseJson;
+    f.content = "fake-setup-binary";
+    n = GetTempPathA(sizeof(temp), temp);
+    EXPECT(n > 0 && n < sizeof(temp));
+    wsprintfA(path, "%sLightMonitor-tests-sha-%lu.bin", temp,
+              (unsigned long)GetCurrentProcessId());
+    h = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    EXPECT(h != INVALID_HANDLE_VALUE);
+    if (h != INVALID_HANDLE_VALUE) {
+        WriteFile(h, f.content, (DWORD)strlen(f.content), &wrote, NULL);
+        CloseHandle(h);
+    }
+    EXPECT(updater_real_backend()->sha256_file(NULL, path, hex, NULL, 0));
+    DeleteFileA(path);
+    lstrcpynA(g_fake_asset_sha, hex, sizeof(g_fake_asset_sha));
+    update_test_set_backend(&b);
+
+    /* 1. Check -> update available with setup installer. */
+    settings_start_check(NULL);
+    EXPECT(g_settings.state == SET_UPD_AVAILABLE);
+    EXPECT(g_settings.update_available == 1);
+    EXPECT(strstr(g_settings.status, "Update available: v9.9.9") != NULL);
+    EXPECT(strstr(g_settings.detail, "SHA-256") != NULL);
+    EXPECT(settings_action_enabled(&g_settings, SET_ACT_CHECK) == 1);
+    EXPECT(settings_action_enabled(&g_settings, SET_ACT_INSTALL) == 1);
+
+    /* 2. Download -> verify SHA-256 -> run setup. */
+    settings_start_install(NULL);
+    EXPECT(g_settings.state == SET_UPD_DONE);
+    EXPECT(strcmp(g_settings.status, "Update installed.") == 0);
+    EXPECT(f.setup_calls == 1 && f.portable_calls == 0);
+    EXPECT(f.download_calls == 2);
+
+    /* 3. Hash mismatch blocks execution and removes the download. */
+    memset(&g_settings, 0, sizeof(g_settings));
+    settings_set_version();
+    settings_refresh_device_check();
+    f.setup_calls = f.portable_calls = f.download_calls = 0;
+    f.sidecar_override =
+        "0000000000000000000000000000000000000000000000000000000000000000  setup.exe";
+    settings_start_check(NULL);
+    EXPECT(g_settings.state == SET_UPD_AVAILABLE);
+    settings_start_install(NULL);
+    EXPECT(g_settings.state == SET_UPD_ERROR);
+    EXPECT(strstr(g_settings.detail, "SHA-256") != NULL);
+    EXPECT(f.setup_calls == 0 && f.portable_calls == 0);
+    f.sidecar_override = NULL;
+
+    /* 4. Portable-only release falls back to the portable installer. */
+    memset(&g_settings, 0, sizeof(g_settings));
+    settings_set_version();
+    settings_refresh_device_check();
+    f.setup_calls = f.portable_calls = f.download_calls = 0;
+    f.json = kPortableOnlyJson;
+    settings_start_check(NULL);
+    EXPECT(g_settings.state == SET_UPD_AVAILABLE && g_settings.release.has_setup == 0);
+    settings_start_install(NULL);
+    EXPECT(g_settings.state == SET_UPD_DONE);
+    EXPECT(f.portable_calls == 1 && f.setup_calls == 0);
+
+    /* 5. Cancel button while downloading requests cancellation. */
+    memset(&g_settings, 0, sizeof(g_settings));
+    settings_set_version();
+    g_settings.state = SET_UPD_DOWNLOADING;
+    g_settings.busy = 1;
+    g_settings.update_available = 1;
+    g_settings.release.has_setup = 1;
+    settings_copy(g_settings.release.setup_url, sizeof(g_settings.release.setup_url), "u");
+    settings_copy(g_settings.release.setup_sha_url, sizeof(g_settings.release.setup_sha_url), "s");
+    InterlockedExchange(&g_update_cancel, 0);
+    settings_do_action(NULL, &g_settings, SET_ACT_INSTALL);
+    EXPECT(g_settings.cancel_requested == 1);
+    EXPECT(InterlockedCompareExchange(&g_update_cancel, 0, 0) == 1);
+    EXPECT(strcmp(g_settings.status, "Canceling download...") == 0);
+    g_settings.busy = 0;
+    InterlockedExchange(&g_update_cancel, 0);
+
+    /* Cleanup temp update folder. */
+    if (settings_update_dir(updir, sizeof(updir))) {
+        settings_clean_updates_dir(updir);
+        RemoveDirectoryA(updir);
+    }
+    update_test_set_backend(NULL);
+    dev_apply_identity(0);
+    return ok;
+}
+
 typedef struct {
     const char *name;
     int (*fn)(void);
@@ -304,6 +705,10 @@ int main(void)
         { "fake_backend",   test_fake_backend },
         { "dev_gates",      test_dev_gates },
         { "caps_parse",     test_caps_parse },
+        { "updater_parse",  test_updater_parse },
+        { "updater_verify", test_updater_verify },
+        { "settings_readiness", test_settings_readiness },
+        { "settings_update", test_settings_update_flow },
     };
     int failed = 0;
     const int n = (int)(sizeof(tests) / sizeof(tests[0]));

@@ -150,16 +150,33 @@ std::wstring default_install_dir()
     return join_ws(pf.empty() ? L"C:\\Program Files" : pf, L"LightMonitor");
 }
 
+std::wstring shortcut_path(REFKNOWNFOLDERID folder, const wchar_t* name)
+{
+    const std::wstring dir = known_folder(folder);
+    return dir.empty() ? std::wstring() : join_ws(dir, name);
+}
+
+// Shortcuts go to the all-users locations because LightMonitor installs for
+// all users; legacy per-user links from older builds are removed on update
+// and uninstall.
 std::wstring desktop_lnk()
 {
-    std::wstring dir = known_folder(FOLDERID_Desktop);
-    return join_ws(dir, L"LightMonitor.lnk");
+    return shortcut_path(FOLDERID_PublicDesktop, L"LightMonitor.lnk");
+}
+
+std::wstring desktop_lnk_legacy()
+{
+    return shortcut_path(FOLDERID_Desktop, L"LightMonitor.lnk");
 }
 
 std::wstring startmenu_lnk()
 {
-    std::wstring dir = known_folder(FOLDERID_Programs);
-    return join_ws(dir, L"LightMonitor.lnk");
+    return shortcut_path(FOLDERID_CommonPrograms, L"LightMonitor.lnk");
+}
+
+std::wstring startmenu_lnk_legacy()
+{
+    return shortcut_path(FOLDERID_Programs, L"LightMonitor.lnk");
 }
 
 bool is_elevated()
@@ -375,10 +392,15 @@ bool install_product(const std::wstring& dir, bool create_desktop, bool create_s
         if (!CopyFileW(self.c_str(), uninst.c_str(), FALSE))
             return fail(L"Could not install the uninstaller to " + uninst);
     }
-    if (create_desktop)
+    if (!desktop_lnk().empty() && create_desktop)
         create_link(desktop_lnk(), exe, dir, L"LightMonitor - monitor control over DDC/CI", exe);
-    if (create_startmenu)
+    if (!desktop_lnk_legacy().empty() && lower_ws(desktop_lnk_legacy()) != lower_ws(desktop_lnk()))
+        delete_file_if_exists(desktop_lnk_legacy());
+    if (!startmenu_lnk().empty() && create_startmenu)
         create_link(startmenu_lnk(), exe, dir, L"LightMonitor - monitor control over DDC/CI", exe);
+    if (!startmenu_lnk_legacy().empty() && lower_ws(startmenu_lnk_legacy()) != lower_ws(startmenu_lnk()))
+        delete_file_if_exists(startmenu_lnk_legacy());
+    reg_delete_value(HKEY_CURRENT_USER, kRunKey, L"MonitorControl");
     if (elevated_allowed_system) {
         wchar_t date[16] = L"";
         SYSTEMTIME st{};
@@ -413,9 +435,16 @@ bool uninstall_cleanup(const std::wstring& dir, bool remove_data, bool remove_sy
 {
     close_running_app();
     bool ok = true;
-    if (!delete_file_if_exists(desktop_lnk()) || !delete_file_if_exists(startmenu_lnk()))
-        ok = false;
+    auto remove_lnk = [&](const std::wstring& path) {
+        if (!path.empty() && !delete_file_if_exists(path))
+            ok = false;
+    };
+    remove_lnk(desktop_lnk());
+    remove_lnk(desktop_lnk_legacy());
+    remove_lnk(startmenu_lnk());
+    remove_lnk(startmenu_lnk_legacy());
     reg_delete_value(HKEY_CURRENT_USER, kRunKey, L"LightMonitor");
+    reg_delete_value(HKEY_CURRENT_USER, kRunKey, L"MonitorControl");
     if (remove_system)
         reg_delete_tree(HKEY_LOCAL_MACHINE, kUninstallKey);
     if (remove_data)
@@ -487,6 +516,81 @@ bool elevate_and_relaunch(const std::wstring& extra_args)
     if (sei.hProcess)
         CloseHandle(sei.hProcess);
     return true;
+}
+
+std::wstring quote_arg(const std::wstring& arg)
+{
+    if (!arg.empty() && arg.find_first_of(L" \t\"") == std::wstring::npos)
+        return arg;
+    std::wstring out = L"\"";
+    for (wchar_t c : arg) {
+        if (c == L'"')
+            out += L"\\\"";
+        else
+            out.append(1, c);
+    }
+    out += L'"';
+    return out;
+}
+
+// Unattended install/uninstall relaunches itself elevated and waits, so a
+// quiet install/uninstall from automation or the in-app updater still writes
+// Program Files and the HKLM uninstall entry instead of failing silently.
+bool elevate_self_wait(DWORD& exit_code)
+{
+    const std::wstring self = module_path();
+    std::wstring params;
+    for (const std::wstring& a : split_args(GetCommandLineW())) {
+        if (!params.empty())
+            params.push_back(L' ');
+        params += quote_arg(a);
+    }
+    if (!params.empty())
+        params.push_back(L' ');
+    params += L"--elevated";
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = L"runas";
+    sei.lpFile = self.c_str();
+    sei.lpParameters = params.c_str();
+    sei.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&sei) || !sei.hProcess)
+        return false;
+    WaitForSingleObject(sei.hProcess, INFINITE);
+    DWORD code = 1;
+    if (!GetExitCodeProcess(sei.hProcess, &code))
+        code = 1;
+    CloseHandle(sei.hProcess);
+    exit_code = code;
+    return true;
+}
+
+HKEY open_uninstall_key()
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kUninstallKey, 0, KEY_READ | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS)
+        return nullptr;
+    return key;
+}
+
+std::wstring installed_dir_from_registry()
+{
+    const HKEY key = open_uninstall_key();
+    if (!key)
+        return std::wstring();
+    wchar_t buf[MAX_PATH * 4] = L"";
+    DWORD type = 0;
+    DWORD bytes = sizeof(buf) - sizeof(wchar_t);
+    std::wstring value;
+    if (RegQueryValueExW(key, L"InstallLocation", nullptr, &type, reinterpret_cast<BYTE*>(buf), &bytes) ==
+            ERROR_SUCCESS &&
+        type == REG_SZ) {
+        buf[(sizeof(buf) / sizeof(wchar_t)) - 1] = L'\0';
+        value = buf;
+    }
+    RegCloseKey(key);
+    return value;
 }
 
 std::wstring parent_dir(const std::wstring& path)
@@ -1116,7 +1220,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     enable_dpi_awareness();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     g_opt = parse_options();
-    g_opt.elevated = g_opt.elevated || is_elevated();
+    const bool elevated_hint = g_opt.elevated;
+    g_opt.elevated = is_elevated();
 
     if (g_opt.uninstall_continue) {
         std::wstring status;
@@ -1140,10 +1245,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     }
 
     if (g_opt.unattended) {
+        if (!g_opt.elevated && !g_opt.no_system) {
+            if (elevated_hint)
+                return 1;
+            DWORD child_code = 1;
+            return elevate_self_wait(child_code) ? static_cast<int>(child_code) : 1;
+        }
         if (g_opt.uninstall_mode) {
+            const std::wstring reg_dir = installed_dir_from_registry();
             const std::wstring dir = !g_opt.dir_override.empty() ? g_opt.dir_override
                                       : !g_opt.uninstall_dir.empty() ? g_opt.uninstall_dir
-                                                                     : default_install_dir();
+                                      : !reg_dir.empty() ? reg_dir
+                                                         : default_install_dir();
             close_running_app();
             return spawn_temp_uninstaller(dir, g_opt.uninstall_remove_data, g_opt.no_system) ? 0 : 1;
         }
@@ -1152,6 +1265,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         bool error = false;
         const bool ok = install_product(dir, !g_opt.no_shortcuts, !g_opt.no_shortcuts,
                                         !g_opt.no_system && g_opt.elevated, status, error);
+        if (ok && !g_opt.no_launch)
+            launch_app_unelevated(join_ws(dir, L"LightMonitor.exe"), L"--window");
         return ok ? 0 : 1;
     }
 
@@ -1170,6 +1285,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     st->icon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(101), IMAGE_ICON,
                                              st->s(44), st->s(44), LR_DEFAULTCOLOR));
     st->install_dir = g_opt.dir_override.empty() ? default_install_dir() : g_opt.dir_override;
+    if (st->mode == SetupState::Mode::Uninstall && g_opt.dir_override.empty()) {
+        const std::wstring reg_dir = installed_dir_from_registry();
+        if (!reg_dir.empty())
+            st->install_dir = reg_dir;
+    }
     if (st->mode == SetupState::Mode::Install) {
         st->installed_before = file_exists(join_ws(st->install_dir, L"LightMonitor.exe"));
         st->opt_desktop = !g_opt.no_desktop && !g_opt.no_shortcuts;

@@ -346,6 +346,7 @@ static FX_CTL  g_fx_ctls[FX_MAX_CTL];
 static FX_PROP g_fx_props[FX_MAX_PROPS];
 static HWND    g_fx_main_hwnd;
 static HWND    g_fx_tray_hwnd;
+static HWND    g_fx_settings_hwnd;
 static HWND    g_fx_capture;
 static HWND    g_fx_foreground;
 static int     g_fx_timers[16];
@@ -564,6 +565,10 @@ static BOOL fx_get_client_rect(HWND hwnd, RECT *rc)
         rc->left = 0; rc->top = 0; rc->right = S(420); rc->bottom = S(760);
         return TRUE;
     }
+    if (hwnd == g_fx_settings_hwnd) {
+        rc->left = 0; rc->top = 0; rc->right = S(560); rc->bottom = S(440);
+        return TRUE;
+    }
     rc->left = rc->top = rc->right = rc->bottom = 0;
     return TRUE;
 }
@@ -660,6 +665,7 @@ typedef struct {
 } FAKE_MAIN;
 
 static FAKE_MAIN   g_fake_main;
+static SETTINGS_UI g_fake_settings;
 
 typedef struct {
     const char *screen;
@@ -830,12 +836,90 @@ static int apply_tray_case(const char *name)
     return 1;
 }
 
+static void fake_settings_ready(SETTINGS_UI *s)
+{
+    memset(s, 0, sizeof(*s));
+    s->progress = -1;
+    lstrcpynA(s->current_version, LIGHTMONITOR_VERSION_ANSI, sizeof(s->current_version));
+    lstrcpynA(s->device_value[0], "2 detected - FakeMon 27 4K UHD", sizeof(s->device_value[0]));
+    lstrcpynA(s->device_value[1], "Responding - VCP 0x10 reads 80/100", sizeof(s->device_value[1]));
+    lstrcpynA(s->device_value[2], "Available - magnification layer ready", sizeof(s->device_value[2]));
+    lstrcpynA(s->device_value[3], "Standard user - no administrator required",
+              sizeof(s->device_value[3]));
+    for (int i = 0; i < 4; ++i)
+        s->device_severity[i] = 2;
+    lstrcpynA(s->device_summary, "Ready - device check passed", sizeof(s->device_summary));
+    lstrcpynA(s->device_hint, "Hardware controls and software color are available.",
+              sizeof(s->device_hint));
+    s->device_bad = 0;
+}
+
+static int apply_settings_case(const char *name)
+{
+    SETTINGS_UI *s = &g_fake_settings;
+    fake_settings_ready(s);
+    if (strcmp(name, "ready") == 0) {
+        s->state = SET_UPD_AVAILABLE;
+        s->update_available = 1;
+        lstrcpynA(s->status, "Update available: v1.5.0", sizeof(s->status));
+        lstrcpynA(s->detail, "Setup installer found; SHA-256 is verified before running.",
+                  sizeof(s->detail));
+        s->release.has_setup = 1;
+        lstrcpynA(s->release.latest_version, "1.5.0", sizeof(s->release.latest_version));
+        lstrcpynA(s->release.setup_url, "https://example/setup.exe", sizeof(s->release.setup_url));
+        lstrcpynA(s->release.setup_sha_url, "https://example/setup.exe.sha256",
+                  sizeof(s->release.setup_sha_url));
+        return 1;
+    }
+    if (strcmp(name, "no-monitor") == 0) {
+        s->state = SET_UPD_ERROR;
+        lstrcpynA(s->status, "Update check failed", sizeof(s->status));
+        lstrcpynA(s->detail, "Updates are disabled in the DEV build.", sizeof(s->detail));
+        lstrcpynA(s->device_value[0], "None detected", sizeof(s->device_value[0]));
+        lstrcpynA(s->device_value[1], "No response - DDC/CI disabled or blocked",
+                  sizeof(s->device_value[1]));
+        lstrcpynA(s->device_value[2], "Unavailable - software color disabled",
+                  sizeof(s->device_value[2]));
+        s->device_severity[0] = 0;
+        s->device_severity[1] = 0;
+        s->device_severity[2] = 1;
+        lstrcpynA(s->device_summary, "Needs attention - check device access",
+                  sizeof(s->device_summary));
+        lstrcpynA(s->device_hint,
+                  "Enable DDC/CI in the monitor OSD, check the cable, then Refresh check.",
+                  sizeof(s->device_hint));
+        s->device_bad = 1;
+        return 1;
+    }
+    if (strcmp(name, "downloading") == 0) {
+        s->state = SET_UPD_DOWNLOADING;
+        s->progress = 42;
+        s->busy = 1;
+        s->update_available = 1;
+        lstrcpynA(s->status, "Downloading update... 42%", sizeof(s->status));
+        lstrcpynA(s->detail, "Downloading and verifying the release package.",
+                  sizeof(s->detail));
+        return 1;
+    }
+    if (strcmp(name, "up-to-date") == 0) {
+        s->state = SET_UPD_UP_TO_DATE;
+        lstrcpynA(s->status, "Up to date - v" LIGHTMONITOR_VERSION_ANSI " is the latest version",
+                  sizeof(s->status));
+        lstrcpynA(s->detail, "Update checks run only when you click Check for updates.",
+                  sizeof(s->detail));
+        return 1;
+    }
+    return 0;
+}
+
 static int apply_case(const char *screen, const char *name)
 {
     if (strcmp(screen, "main") == 0)
         return apply_main_case(name);
     if (strcmp(screen, "tray") == 0)
         return apply_tray_case(name);
+    if (strcmp(screen, "settings") == 0)
+        return apply_settings_case(name);
     return 0;
 }
 
@@ -845,6 +929,8 @@ static int screen_w(const char *screen)
         return S(420);
     if (strcmp(screen, "tray") == 0)
         return g_fake_flyout.width;
+    if (strcmp(screen, "settings") == 0)
+        return S(560);
     return 0;
 }
 
@@ -854,6 +940,8 @@ static int screen_h(const char *screen)
         return S(760);
     if (strcmp(screen, "tray") == 0)
         return g_fake_flyout.height;
+    if (strcmp(screen, "settings") == 0)
+        return S(440);
     return 0;
 }
 
@@ -943,6 +1031,7 @@ static void paint_main(HDC dc)
                        0, 0, 0);
     }
 
+    paint_draw_settings_button(dc, S(304), S(12), S(88), S(32), "Settings", 1, 0, 0);
     paint_draw_button(dc, S(326), S(398), S(66), S(26), "Reset", fm->sw_enabled, 0, 0, 0);
     paint_draw_startup(dc, S(28), S(676), S(244), S(26), "Start on startup (minimized)",
                        fm->startup_checked, 0, 0);
@@ -959,6 +1048,10 @@ void paint_screen(HDC dc, const char *screen)
     }
     if (strcmp(screen, "tray") == 0) {
         tray_flyout_paint(&g_fake_flyout, dc, g_fake_flyout.width, g_fake_flyout.height);
+        return;
+    }
+    if (strcmp(screen, "settings") == 0) {
+        settings_paint(dc, S(560), S(440), &g_fake_settings);
         return;
     }
 }
@@ -1140,6 +1233,15 @@ static int check_text_regions(const DIB_DC *d, const char *screen)
         r[n++] = scaled_rect(28, 432, 200, 20);  /* Color temperature */
         r[n++] = scaled_rect(60, 676, 212, 26);  /* startup label */
         r[n++] = scaled_rect(28, 710, 364, 24);  /* status */
+        r[n++] = scaled_rect(304, 12, 88, 32);   /* Settings button */
+    } else if (strcmp(screen, "settings") == 0) {
+        r[n++] = scaled_rect(32, 8, 220, 34);    /* Settings title */
+        r[n++] = scaled_rect(44, 86, 200, 16);   /* Device readiness label */
+        r[n++] = scaled_rect(194, 134, 300, 24); /* device row value */
+        r[n++] = scaled_rect(44, 282, 200, 16);  /* Updates label */
+        r[n++] = scaled_rect(44, 322, 300, 16);  /* update detail */
+        r[n++] = scaled_rect(44, 376, 152, 32);  /* Check for updates button */
+        r[n++] = scaled_rect(432, 23, 96, 30);   /* Close button */
     } else {
         r[n++] = tray_shift_rect(&g_fake_flyout, scaled_rect(56, 15, 244, 20)); /* header */
         r[n++] = tray_shift_rect(&g_fake_flyout, scaled_rect(14, 33, 286, 15)); /* version */
@@ -1188,12 +1290,9 @@ static int init_fake_state(int dark, int dpi)
 {
     g_dpi = dpi;
     load_theme_mode(dark);
-    g_font = make_font(14, "Segoe UI Variable Text");
-    g_font_strong = make_font_weight(14, FW_SEMIBOLD, "Segoe UI Variable Text");
-    g_font_small = make_font(12, "Segoe UI Variable Small");
-    g_font_icon = make_font_weight(16, FW_NORMAL, "Segoe MDL2 Assets");
-    g_font_icon_small = make_font_weight(12, FW_NORMAL, "Segoe MDL2 Assets");
-    if (!g_font || !g_font_strong || !g_font_small || !g_font_icon || !g_font_icon_small) {
+    create_app_fonts();
+    if (!g_font || !g_font_strong || !g_font_small || !g_font_icon || !g_font_icon_small ||
+        !g_font_header || !g_font_small_ui || !g_font_small_strong || !g_font_button) {
         printf("RENDER_FAIL fonts\n");
         return 0;
     }
@@ -1318,6 +1417,8 @@ static const SCREEN_CASE kCases[] = {
     { "main", "long-names" }, { "main", "extreme" },      { "main", "sw-disabled" },
     { "tray", "normal" },     { "tray", "no-response" },  { "tray", "confirm-reset" },
     { "tray", "long-name" },  { "tray", "extreme" },      { "tray", "scrolled" },
+    { "settings", "ready" },  { "settings", "no-monitor" }, { "settings", "downloading" },
+    { "settings", "up-to-date" },
 };
 
 static int run_all(const char *out_dir, const char *only_screen, int full)
@@ -1408,6 +1509,7 @@ static void flow_reset_controls(void)
     FX_CTL *m = fx_add(FX_CTL_MAIN, 0);
     g_fx_main_hwnd = m ? m->h : NULL;
     g_fx_tray_hwnd = (HWND)(INT_PTR)0x1F00;
+    g_fx_settings_hwnd = (HWND)(INT_PTR)0x1F10;
     for (int i = 0; i < SLIDER_COUNT; i++) {
         FX_CTL *t = fx_add(FX_CTL_TRACK, sliders[i].id);
         FX_CTL *v = fx_add(FX_CTL_STATIC, 0);
@@ -1449,6 +1551,7 @@ static void flow_reset_controls(void)
     lstrcpynA(fx_add(FX_CTL_BUTTON, ID_SW_RESET)->text, "Reset", 64);
     lstrcpynA(fx_add(FX_CTL_BUTTON, ID_STARTUP)->text, "Start on startup (minimized)", 64);
     lstrcpynA(fx_add(FX_CTL_BUTTON, ID_REFRESH)->text, "Refresh", 64);
+    lstrcpynA(fx_add(FX_CTL_BUTTON, ID_SETTINGS)->text, "Settings", 64);
 }
 
 static int flow_setup(int dark, int dpi)
@@ -1625,6 +1728,8 @@ static int flow_write_step(const char *outdir, const char *flow, int n,
     FILE *fd;
     if (strcmp(screen, "main") == 0)
         flow_sync_main_paint();
+    else if (strcmp(screen, "settings") == 0)
+        g_fake_settings = g_settings;
     else
         g_fake_flyout = g_flow_flyout;
     w = screen_w(screen);
@@ -2203,6 +2308,297 @@ fail:
     return 1;
 }
 
+/* ---- flow 9: Settings device check + update state machine (fake transport) ---- */
+typedef struct {
+    const char *json;
+    const char *content;
+    const char *sidecar_override;
+    int setup_calls;
+    int portable_calls;
+    int downloads;
+} FX_UPD;
+
+static char g_fx_upd_sha[65];
+
+static int fx_upd_get_text(void *ctx, const char *url, char **out, size_t *out_len,
+                           char *err, size_t errsz)
+{
+    FX_UPD *f = (FX_UPD *)ctx;
+    size_t n;
+    char *copy;
+    (void)url;
+    if (!f || !f->json) {
+        if (err && errsz) lstrcpynA(err, "fake http disabled", (int)errsz);
+        return 0;
+    }
+    n = strlen(f->json);
+    copy = (char *)malloc(n + 1);
+    if (!copy)
+        return 0;
+    memcpy(copy, f->json, n + 1);
+    *out = copy;
+    if (out_len)
+        *out_len = n;
+    return 1;
+}
+
+static int fx_upd_download(void *ctx, const char *url, const char *dest,
+                           void (*progress)(void *pc, int percent), void *pc,
+                           volatile LONG *cancel, char *err, size_t errsz)
+{
+    FX_UPD *f = (FX_UPD *)ctx;
+    const char *data;
+    HANDLE h;
+    DWORD wrote = 0;
+    (void)cancel;
+    if (!f) {
+        if (err && errsz) lstrcpynA(err, "fake download disabled", (int)errsz);
+        return 0;
+    }
+    f->downloads++;
+    if (progress) {
+        progress(pc, 0);
+        progress(pc, 50);
+        progress(pc, 100);
+    }
+    if (strstr(url, ".sha256") != NULL)
+        data = f->sidecar_override ? f->sidecar_override : g_fx_upd_sha;
+    else
+        data = f->content ? f->content : "flow-package";
+    h = CreateFileA(dest, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (err && errsz) lstrcpynA(err, "fake download cannot write", (int)errsz);
+        return 0;
+    }
+    WriteFile(h, data, (DWORD)strlen(data), &wrote, NULL);
+    CloseHandle(h);
+    return 1;
+}
+
+static int fx_upd_setup(void *ctx, const char *setup_path, char *err, size_t errsz)
+{
+    FX_UPD *f = (FX_UPD *)ctx;
+    (void)setup_path;
+    (void)err;
+    (void)errsz;
+    if (f)
+        f->setup_calls++;
+    return 1;
+}
+
+static int fx_upd_portable(void *ctx, const char *zip_path, char *err, size_t errsz)
+{
+    FX_UPD *f = (FX_UPD *)ctx;
+    (void)zip_path;
+    (void)err;
+    (void)errsz;
+    if (f)
+        f->portable_calls++;
+    return 1;
+}
+
+static void flow_upd_backend(UPDATER_BACKEND *b, FX_UPD *f)
+{
+    memset(b, 0, sizeof(*b));
+    b->ctx = f;
+    b->http_get_text = fx_upd_get_text;
+    b->http_download = fx_upd_download;
+    b->sha256_file = NULL;
+    b->run_setup = fx_upd_setup;
+    b->install_portable = fx_upd_portable;
+}
+
+static int fx_upd_sha_file(const char *path, char out[65])
+{
+    char err[UPDATER_ERROR_MAX];
+    return updater_real_backend()->sha256_file(NULL, path, out, err, sizeof(err));
+}
+
+static int fx_upd_hash_text(const char *text, char out[65])
+{
+    char temp[MAX_PATH], path[MAX_PATH * 2];
+    HANDLE h;
+    DWORD wrote = 0;
+    DWORD n = GetTempPathA(sizeof(temp), temp);
+    int ok = 0;
+    if (n == 0 || n >= sizeof(temp))
+        return 0;
+    wsprintfA(path, "%sLightMonitor-flow-sha-%lu.bin", temp,
+              (unsigned long)GetCurrentProcessId());
+    h = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        WriteFile(h, text, (DWORD)strlen(text), &wrote, NULL);
+        CloseHandle(h);
+        ok = fx_upd_sha_file(path, out);
+    }
+    DeleteFileA(path);
+    return ok;
+}
+
+static int fx_upd_real_sha(void *ctx, const char *path, char out[65], char *err, size_t errsz)
+{
+    (void)ctx;
+    return updater_real_backend()->sha256_file(NULL, path, out, err, errsz);
+}
+
+static void flow_settings_reset(void)
+{
+    memset(&g_settings, 0, sizeof(g_settings));
+    g_settings.progress = -1;
+    settings_set_version();
+    lstrcpynA(g_settings.status, "Not checked yet", sizeof(g_settings.status));
+    lstrcpynA(g_settings.detail, "Click Check for updates to query GitHub releases.",
+              sizeof(g_settings.detail));
+    settings_refresh_device_check();
+}
+
+static int flow_settings_hover(int action)
+{
+    RECT *r = action == SET_ACT_REFRESH ? &g_settings.rc_refresh
+              : action == SET_ACT_CHECK ? &g_settings.rc_check
+              : action == SET_ACT_INSTALL ? &g_settings.rc_install
+                                          : &g_settings.rc_close;
+    POINT p;
+    settings_layout(&g_settings, S(560), S(440));
+    p.x = (r->left + r->right) / 2;
+    p.y = (r->top + r->bottom) / 2;
+    settings_wnd_proc(g_fx_settings_hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(p.x, p.y));
+    return g_settings.hover_action;
+}
+
+static int flow_settings_click(int action)
+{
+    RECT *r = action == SET_ACT_REFRESH ? &g_settings.rc_refresh
+              : action == SET_ACT_CHECK ? &g_settings.rc_check
+              : action == SET_ACT_INSTALL ? &g_settings.rc_install
+                                          : &g_settings.rc_close;
+    POINT p;
+    int hovered = flow_settings_hover(action);
+    settings_layout(&g_settings, S(560), S(440));
+    p.x = (r->left + r->right) / 2;
+    p.y = (r->top + r->bottom) / 2;
+    settings_wnd_proc(g_fx_settings_hwnd, WM_LBUTTONDOWN, 1, MAKELPARAM(p.x, p.y));
+    settings_wnd_proc(g_fx_settings_hwnd, WM_LBUTTONUP, 0, MAKELPARAM(p.x, p.y));
+    return hovered;
+}
+
+static int flow_settings_updater(const char *outdir, const char *flow)
+{
+    static const char *kSetupJson =
+        "{\"tag_name\":\"v9.9.9\",\"assets\":["
+        "{\"name\":\"LightMonitor-v9.9.9-win64-setup.exe\",\"browser_download_url\":\"https://example/LightMonitor-setup.exe\",\"size\":100},"
+        "{\"name\":\"LightMonitor-v9.9.9-win64-setup.exe.sha256\",\"browser_download_url\":\"https://example/LightMonitor-setup.exe.sha256\",\"size\":64}"
+        "]}";
+    static const char *kPortableJson =
+        "{\"tag_name\":\"v9.9.9\",\"assets\":["
+        "{\"name\":\"LightMonitor-v9.9.9-win64.zip\",\"browser_download_url\":\"https://example/LightMonitor.zip\",\"size\":100},"
+        "{\"name\":\"LightMonitor-v9.9.9-win64.zip.sha256\",\"browser_download_url\":\"https://example/LightMonitor.zip.sha256\",\"size\":64}"
+        "]}";
+    FX_UPD f;
+    UPDATER_BACKEND b;
+    char updir[MAX_PATH * 2];
+    int hovered;
+
+    memset(&f, 0, sizeof(f));
+    memset(&b, 0, sizeof(b));
+    flow_settings_reset();
+    FSTEP("settings", 1, "device check ready: 2 fake monitors, DDC VCP probe OK, standard user",
+          g_settings.device_bad == 0 &&
+          strstr(g_settings.device_summary, "Ready") != NULL &&
+          strstr(g_settings.device_value[0], "2 detected") != NULL &&
+          strstr(g_settings.device_value[1], "Responding") != NULL &&
+          g_settings.device_severity[1] == 2 &&
+          strstr(g_settings.device_value[3], "no administrator") != NULL);
+    g_fake_ddc_fail = 1;
+    hovered = flow_settings_click(SET_ACT_REFRESH);
+    FSTEP("settings", 2, "Refresh check reruns DDC probe: no response + repair hint",
+          hovered == SET_ACT_REFRESH && g_settings.device_bad == 1 &&
+          g_settings.device_severity[1] == 0 &&
+          strstr(g_settings.device_summary, "Needs attention") != NULL &&
+          strstr(g_settings.device_hint, "DDC/CI") != NULL);
+    g_fake_ddc_fail = 0;
+    flow_settings_click(SET_ACT_REFRESH);
+    if (g_settings.device_bad != 0 || !fx_upd_hash_text("flow-update-binary", g_fx_upd_sha))
+        goto fail;
+    f.json = kSetupJson;
+    f.content = "flow-update-binary";
+    flow_upd_backend(&b, &f);
+    b.sha256_file = fx_upd_real_sha;
+    update_test_set_backend(&b);
+    flow_settings_reset();
+    hovered = flow_settings_click(SET_ACT_CHECK);
+    FSTEP("settings", 3, "Check for updates -> v9.9.9 available with SHA-256 sidecar",
+          hovered == SET_ACT_CHECK && g_settings.state == SET_UPD_AVAILABLE &&
+          g_settings.update_available == 1 &&
+          strstr(g_settings.status, "Update available: v9.9.9") != NULL &&
+          strstr(g_settings.detail, "SHA-256") != NULL &&
+          settings_action_enabled(&g_settings, SET_ACT_INSTALL) == 1);
+    hovered = flow_settings_click(SET_ACT_INSTALL);
+    FSTEP("settings", 4, "Download & Install: download -> SHA-256 verify -> run setup",
+          hovered == SET_ACT_INSTALL && g_settings.state == SET_UPD_DONE &&
+          strcmp(g_settings.status, "Update installed.") == 0 &&
+          f.setup_calls == 1 && f.portable_calls == 0 && f.downloads == 2);
+
+    flow_settings_reset();
+    f.setup_calls = f.portable_calls = f.downloads = 0;
+    f.sidecar_override =
+        "0000000000000000000000000000000000000000000000000000000000000000  setup.exe";
+    flow_settings_click(SET_ACT_CHECK);
+    flow_settings_click(SET_ACT_INSTALL);
+    FSTEP("settings", 5, "SHA-256 mismatch blocks setup and reports verification error",
+          g_settings.state == SET_UPD_ERROR &&
+          strstr(g_settings.detail, "SHA-256") != NULL &&
+          f.setup_calls == 0 && f.portable_calls == 0);
+    f.sidecar_override = NULL;
+
+    flow_settings_reset();
+    f.json = kPortableJson;
+    f.setup_calls = f.portable_calls = f.downloads = 0;
+    flow_settings_click(SET_ACT_CHECK);
+    int portable_available = g_settings.state == SET_UPD_AVAILABLE &&
+                             g_settings.release.has_setup == 0;
+    flow_settings_click(SET_ACT_INSTALL);
+    FSTEP("settings", 6, "Portable-only release falls back to portable installer",
+          portable_available && g_settings.state == SET_UPD_DONE &&
+          f.portable_calls == 1 && f.setup_calls == 0);
+
+    flow_settings_reset();
+    g_settings.state = SET_UPD_DOWNLOADING;
+    g_settings.progress = 40;
+    g_settings.busy = 1;
+    g_settings.update_available = 1;
+    g_settings.release.has_setup = 1;
+    lstrcpynA(g_settings.release.setup_url, "https://example/setup.exe",
+              sizeof(g_settings.release.setup_url));
+    lstrcpynA(g_settings.release.setup_sha_url, "https://example/setup.exe.sha256",
+              sizeof(g_settings.release.setup_sha_url));
+    InterlockedExchange(&g_update_cancel, 0);
+    hovered = flow_settings_click(SET_ACT_INSTALL);
+    FSTEP("settings", 7, "Download button becomes Cancel and requests cancellation",
+          hovered == SET_ACT_INSTALL && g_settings.cancel_requested == 1 &&
+          InterlockedCompareExchange(&g_update_cancel, 0, 0) == 1 &&
+          strcmp(g_settings.status, "Canceling download...") == 0);
+    g_settings.busy = 0;
+    InterlockedExchange(&g_update_cancel, 0);
+
+    update_test_set_backend(NULL);
+    flow_settings_reset();
+    flow_settings_click(SET_ACT_CHECK);
+    FSTEP("settings", 8, "DEV real backend blocks update check without network access",
+          updater_dev_mode() == 1 && g_settings.state == SET_UPD_ERROR &&
+          (strstr(g_settings.detail, "DEV") != NULL ||
+           strstr(g_settings.detail, "disabled") != NULL));
+    if (settings_update_dir(updir, sizeof(updir))) {
+        settings_clean_updates_dir(updir);
+        RemoveDirectoryA(updir);
+    }
+    return 0;
+fail:
+    update_test_set_backend(NULL);
+    InterlockedExchange(&g_update_cancel, 0);
+    return 1;
+}
+
 typedef struct {
     const char *name;
     int (*fn)(const char *, const char *);
@@ -2216,6 +2612,7 @@ static const FLOW_DEF kFlows[] = {
     { "tray-gestures",        flow_tray_gestures },
     { "tray-reset-rows",      flow_tray_reset_rows },
     { "tray-scroll-states",   flow_tray_scroll_states },
+    { "settings-updater",     flow_settings_updater },
 };
 
 static int run_flow_one(const char *root, const char *flow, const char *variant,
@@ -2331,7 +2728,8 @@ static int flows_run_all(const char *root, const char *only, const char *variant
     printf("FLOWS_NOT_COVERED native combo dropdown lists, MessageBox dialogs, "
            "real tray icon/context menu, window chrome/placement/OS input, "
            "show_tray_flyout positioning, LightLink bus, real DDC/CI hardware, "
-           "real Magnification desktop color effect\n");
+           "real Magnification desktop color effect, real WinHTTP/GitHub download, "
+           "real UAC/setup/portable installer execution\n");
     return failures == 0 ? 0 : 1;
 }
 

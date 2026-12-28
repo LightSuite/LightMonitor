@@ -9,6 +9,7 @@
  */
 
 #include <windows.h>
+#include <windowsx.h>
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -20,6 +21,7 @@
 #include <math.h>
 
 #include "app_version.h"
+#include "updater.h"
 #include "lightlink.h"
 
 #define MAX_PHYS_MONITORS 16
@@ -77,6 +79,8 @@ enum {
     ID_HEAD_MON = 140,
     ID_HEAD_DRV,
     ID_TRAY_SHOW_MINI = 150,
+    ID_TRAY_SETTINGS = 151,
+    ID_SETTINGS = 160,
     ID_STATUS = 201,
     ID_VALUE_BASE = 301,
     TIMER_APPLY = 1,
@@ -180,6 +184,16 @@ static const char *dev_tray_flyout_class(void)
     return g_dev ? "LightMonitorTrayFlyout-DEV" : "LightMonitorTrayFlyout";
 }
 
+static const char *dev_settings_class(void)
+{
+    return g_dev ? "LightMonitorSettings-DEV" : "LightMonitorSettings";
+}
+
+static const char *dev_settings_title(void)
+{
+    return g_dev ? "LightMonitor Settings (DEV)" : "LightMonitor Settings";
+}
+
 static const char *dev_app_name(void)
 {
     return g_dev ? "LightMonitor v" LIGHTMONITOR_VERSION_ANSI " (DEV)" : "LightMonitor";
@@ -228,6 +242,7 @@ static int dev_apply_identity(int dev)
 {
     g_dev = dev ? 1 : 0;
     kAppKey = g_dev ? kDevAppKey : kProdAppKey;
+    updater_set_dev_mode(g_dev);
     return dev_identity_valid();
 }
 static MON_INFO       g_mon_infos[MAX_DISPLAY_MONITORS];
@@ -262,18 +277,61 @@ static HICON          g_icon_small;
 typedef struct {
     COLORREF bg, card, border, text, text2, accent, on_accent;
     COLORREF control, hover, pressed, track, thumb;
+    /* LightAPO-aligned semantic tokens shared by Settings/update/diagnostics. */
+    COLORREF card_border, control_border, control_hover, control_pressed;
+    COLORREF good, warn, bad;
 } THEME;
+
+/* Shared layout metrics (logical 96-DPI px), aligned with LightAPO pages. */
+enum {
+    UI_CARD_X = 16,
+    UI_CARD_RADIUS = 8,
+    UI_CONTROL_RADIUS = 4,
+    UI_BUTTON_H = 32,
+    UI_HEADER_BUTTON_H = 30,
+    UI_CARD_INSET = 28,
+    UI_HEADER_Y = 6,
+    UI_HEADER_H = 64,
+    UI_DEVICE_Y = 78,
+    UI_DEVICE_H = 186,
+    UI_UPDATE_Y = 274,
+    UI_UPDATE_H = 150,
+    UI_ROW_H = 25
+};
 
 static THEME   T;
 static int     g_dark;
 static int     g_dpi = 96;
 static HFONT   g_font, g_font_strong, g_font_small, g_font_icon, g_font_icon_small;
+static HFONT   g_font_header, g_font_small_ui, g_font_small_strong, g_font_button;
 static HBRUSH  g_bg_brush, g_card_brush;
 static WNDPROC g_track_proc, g_combo_proc, g_button_proc;
 
 static int startup_is_enabled(void);
+static void settings_open(HWND owner);
+static COLORREF mix_color(COLORREF a, COLORREF b, double t);
 
 static int S(int v) { return MulDiv(v, g_dpi, 96); }
+
+static void dpi_enable(void)
+{
+    typedef BOOL (WINAPI *PFN_SetCtx)(HANDLE);
+    typedef BOOL (WINAPI *PFN_SetAware)(void);
+    HMODULE user = GetModuleHandleA("user32.dll");
+    if (user) {
+        PFN_SetCtx fn = (PFN_SetCtx)(void (*)(void))GetProcAddress(user, "SetProcessDpiAwarenessContext");
+        if (fn && fn((HANDLE)(INT_PTR)-4)) /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 */
+            return;
+        {
+            PFN_SetAware aware = (PFN_SetAware)(void (*)(void))GetProcAddress(user, "SetProcessDPIAware");
+            if (aware) {
+                aware();
+                return;
+            }
+        }
+    }
+    SetProcessDPIAware();
+}
 
 static void load_theme_mode(int force_dark)
 {
@@ -286,12 +344,16 @@ static void load_theme_mode(int force_dark)
     if (g_dark) {
         THEME d = { RGB(32,32,32), RGB(43,43,43), RGB(58,58,58), RGB(255,255,255),
                     RGB(196,196,196), RGB(96,205,255), RGB(0,0,0), RGB(55,55,55),
-                    RGB(62,62,62), RGB(50,50,50), RGB(110,110,110), RGB(69,69,69) };
+                    RGB(62,62,62), RGB(50,50,50), RGB(110,110,110), RGB(69,69,69),
+                    RGB(29,29,29), RGB(72,72,72), RGB(61,61,61), RGB(50,50,50),
+                    RGB(108,203,95), RGB(252,225,0), RGB(255,153,164) };
         T = d;
     } else {
         THEME l = { RGB(243,243,243), RGB(251,251,251), RGB(229,229,229), RGB(26,26,26),
                     RGB(96,96,96), RGB(0,95,184), RGB(255,255,255), RGB(255,255,255),
-                    RGB(246,246,246), RGB(240,240,240), RGB(150,150,150), RGB(255,255,255) };
+                    RGB(246,246,246), RGB(240,240,240), RGB(150,150,150), RGB(255,255,255),
+                    RGB(229,229,229), RGB(210,210,210), RGB(246,246,246), RGB(240,240,240),
+                    RGB(15,123,15), RGB(157,93,0), RGB(196,43,28) };
         T = l;
     }
 
@@ -304,6 +366,11 @@ static void load_theme_mode(int force_dark)
         const BYTE *c = pal + (g_dark ? 1 : 4) * 4;
         T.accent = RGB(c[0], c[1], c[2]);
     }
+
+    /* Semantic colors keep their meaning while picking up the Windows accent. */
+    T.good = mix_color(T.good, T.accent, 0.20);
+    T.warn = mix_color(T.warn, T.accent, 0.20);
+    T.bad = mix_color(T.bad, T.accent, 0.20);
 
     if (g_bg_brush) DeleteObject(g_bg_brush);
     if (g_card_brush) DeleteObject(g_card_brush);
@@ -358,6 +425,21 @@ static HFONT make_font_weight(int px, int weight, const char *face)
 static HFONT make_font(int px, const char *face)
 {
     return make_font_weight(px, FW_NORMAL, face);
+}
+
+/* Centralized LightAPO-aligned typography roles: 26 display header, 14 body/
+ * title, 11 small/small-strong, 13 button and 12/16 MDL2 icons. */
+static void create_app_fonts(void)
+{
+    g_font = make_font(14, "Segoe UI Variable Text");
+    g_font_strong = make_font_weight(14, FW_SEMIBOLD, "Segoe UI Variable Text");
+    g_font_small = make_font(12, "Segoe UI Variable Small");
+    g_font_icon = make_font_weight(16, FW_NORMAL, "Segoe MDL2 Assets");
+    g_font_icon_small = make_font_weight(12, FW_NORMAL, "Segoe MDL2 Assets");
+    g_font_header = make_font_weight(26, FW_SEMIBOLD, "Segoe UI Variable Display");
+    g_font_small_ui = make_font_weight(11, FW_NORMAL, "Segoe UI Variable Small");
+    g_font_small_strong = make_font_weight(11, FW_SEMIBOLD, "Segoe UI Variable Small");
+    g_font_button = make_font_weight(13, FW_SEMIBOLD, "Segoe UI Variable Text");
 }
 
 /* Off-screen surface with direct pixel access, for flicker-free smooth shapes.
@@ -489,6 +571,22 @@ static void canvas_text_font(CANVAS *c, HFONT font, const char *s, RECT rc, UINT
     SetTextColor(c->dc, color);
     DrawTextA(c->dc, s, -1, &rc, fmt | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
     SelectObject(c->dc, old);
+}
+
+/* Shared plain-button and card primitives used by Settings and the main
+ * Settings button: LightAPO radii, control colors and button font. */
+static void ui_draw_button(CANVAS *c, RECT r, const char *label, int enabled, int pressed, int hot)
+{
+    COLORREF fill = !enabled ? T.control
+                             : (pressed && hot ? T.control_pressed
+                                               : hot ? T.control_hover : T.control);
+    boxed(c, r.left, r.top, r.right, r.bottom, S(UI_CONTROL_RADIUS), fill, T.control_border);
+    canvas_text_font(c, g_font_button, label, r, DT_CENTER, enabled ? T.text : T.text2);
+}
+
+static void ui_draw_card(CANVAS *c, int l, int t, int r, int b)
+{
+    boxed(c, l, t, r, b, S(UI_CARD_RADIUS), T.card, T.card_border);
 }
 
 static void canvas_text(CANVAS *c, const char *s, RECT rc, UINT fmt, COLORREF color)
@@ -727,6 +825,16 @@ static void paint_draw_button(HDC target, int ox, int oy, int w, int h, const ch
     }
 }
 
+static void paint_draw_settings_button(HDC target, int ox, int oy, int w, int h,
+                                       const char *text, int enabled, int down, int hot)
+{
+    CANVAS c;
+    if (canvas_begin(&c, target, w, h, T.card)) {
+        ui_draw_button(&c, (RECT){ 0, 0, w, h }, text, enabled, down, hot);
+        canvas_end(&c, ox, oy);
+    }
+}
+
 static void paint_draw_startup(HDC target, int ox, int oy, int w, int h, const char *text,
                                int checked, int hot, int focused)
 {
@@ -815,6 +923,12 @@ static int ui_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result
                                startup_is_enabled(),
                                GetPropA(d->hwndItem, "hot") != NULL,
                                focus_visible(d->hwndItem));
+        } else if (d->CtlType == ODT_BUTTON && d->CtlID == ID_SETTINGS) {
+            GetWindowTextA(d->hwndItem, text, sizeof(text));
+            paint_draw_settings_button(d->hDC, d->rcItem.left, d->rcItem.top, w, h, text,
+                                       IsWindowEnabled(d->hwndItem),
+                                       (d->itemState & ODS_SELECTED) != 0,
+                                       GetPropA(d->hwndItem, "hot") != NULL);
         } else if (d->CtlType == ODT_BUTTON) {
             GetWindowTextA(d->hwndItem, text, sizeof(text));
             paint_draw_button(d->hDC, d->rcItem.left, d->rcItem.top, w, h, text,
@@ -2028,6 +2142,1064 @@ static void show_main_window(HWND hwnd)
     force_foreground(hwnd);
 }
 
+/* ---------------- Settings: device readiness + updates ------------------ */
+
+enum {
+    SET_ACT_NONE = 0,
+    SET_ACT_REFRESH,
+    SET_ACT_CHECK,
+    SET_ACT_INSTALL,
+    SET_ACT_CLOSE
+};
+
+enum {
+    SET_UPD_IDLE = 0,
+    SET_UPD_CHECKING,
+    SET_UPD_UP_TO_DATE,
+    SET_UPD_AVAILABLE,
+    SET_UPD_DOWNLOADING,
+    SET_UPD_VERIFYING,
+    SET_UPD_INSTALLING,
+    SET_UPD_ERROR,
+    SET_UPD_DONE
+};
+
+enum {
+    WM_APP_UPDATE_PROGRESS = WM_APP + 10,
+    WM_APP_UPDATE_DONE = WM_APP + 11
+};
+
+enum {
+    UPDATE_DONE_CHECK_OK = 1,
+    UPDATE_DONE_CHECK_FAIL,
+    UPDATE_DONE_INSTALL_OK,
+    UPDATE_DONE_INSTALL_FAIL,
+    UPDATE_DONE_CANCELED
+};
+
+typedef struct {
+    int state;
+    int progress; /* -1 hidden, 0..100 download, -2 indeterminate */
+    int update_available;
+    int busy;
+    int cancel_requested;
+    int focus_action;
+    int hover_action;
+    int pressed_action;
+    char status[256];
+    char detail[256];
+    char current_version[UPDATER_VERSION_MAX];
+    char latest_version[UPDATER_VERSION_MAX];
+    UPDATER_RELEASE release;
+    char downloaded_path[MAX_PATH * 2];
+    char device_summary[128];
+    char device_value[4][192];
+    int device_severity[4];
+    char device_hint[192];
+    int device_bad;
+    RECT rc_refresh, rc_check, rc_install, rc_close;
+} SETTINGS_UI;
+
+static SETTINGS_UI g_settings;
+static HWND g_settings_hwnd;
+static UPDATER_BACKEND g_test_update_backend;
+static int g_test_update_backend_set;
+static volatile LONG g_update_cancel;
+static volatile LONG g_update_worker;
+static char g_bg_error[UPDATER_ERROR_MAX];
+static UPDATER_RELEASE g_bg_release;
+
+/* Tests/harness inject a fake backend (no sockets/processes); the shipped app
+   only uses updater_real_backend(), which refuses network in DEV mode. */
+static void __attribute__((unused)) update_test_set_backend(const UPDATER_BACKEND *b)
+{
+    if (b) {
+        g_test_update_backend = *b;
+        g_test_update_backend_set = 1;
+    } else {
+        memset(&g_test_update_backend, 0, sizeof(g_test_update_backend));
+        g_test_update_backend_set = 0;
+    }
+}
+
+static const UPDATER_BACKEND *settings_backend(void)
+{
+    return g_test_update_backend_set ? &g_test_update_backend : updater_real_backend();
+}
+
+static void settings_copy(char *dst, size_t dstsz, const char *src)
+{
+    size_t n;
+    if (!dst || dstsz == 0)
+        return;
+    if (!src)
+        src = "";
+    n = strlen(src);
+    if (n >= dstsz)
+        n = dstsz - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static int settings_has_installable(const SETTINGS_UI *s)
+{
+    return s->release.has_setup && s->release.setup_url[0] && s->release.setup_sha_url[0];
+}
+
+static int settings_has_portable(const SETTINGS_UI *s)
+{
+    return s->release.has_portable && s->release.portable_url[0] &&
+           s->release.portable_sha_url[0];
+}
+
+static int settings_update_dir(char *out, size_t outsz)
+{
+    char base[MAX_PATH * 2];
+    DWORD n;
+    if (g_dev) {
+        char tmp[MAX_PATH];
+        DWORD tn = GetTempPathA(sizeof(tmp), tmp);
+        if (tn == 0 || tn >= sizeof(tmp))
+            return 0;
+        snprintf(base, sizeof(base), "%sLightMonitorDEV-update-%lu", tmp,
+                 (unsigned long)GetCurrentProcessId());
+    } else {
+        n = GetEnvironmentVariableA("LOCALAPPDATA", base, sizeof(base));
+        if (n == 0 || n >= sizeof(base))
+            return 0;
+        strncat(base, "\\LightMonitor\\updates", sizeof(base) - strlen(base) - 1);
+    }
+    if (strlen(base) >= outsz)
+        return 0;
+    strcpy(out, base);
+    SHCreateDirectoryExA(NULL, out, NULL);
+    {
+        DWORD attr = GetFileAttributesA(out);
+        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY))
+            return 0;
+    }
+    return 1;
+}
+
+static void settings_clean_updates_dir(const char *dir)
+{
+    char pattern[MAX_PATH * 4];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    snprintf(pattern, sizeof(pattern), "%s\\*", dir);
+    h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            continue;
+        if (_stricmp(fd.cFileName, "LightMonitor-update-helper.exe") == 0)
+            continue;
+        {
+            char path[MAX_PATH * 3];
+            snprintf(path, sizeof(path), "%s\\%s", dir, fd.cFileName);
+            SetFileAttributesA(path, FILE_ATTRIBUTE_NORMAL);
+            DeleteFileA(path);
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
+
+static void updates_cleanup_on_start(void)
+{
+    char base[MAX_PATH * 2];
+    DWORD n;
+    if (g_dev)
+        return;
+    n = GetEnvironmentVariableA("LOCALAPPDATA", base, sizeof(base));
+    if (n == 0 || n >= sizeof(base))
+        return;
+    strncat(base, "\\LightMonitor\\updates", sizeof(base) - strlen(base) - 1);
+    settings_clean_updates_dir(base);
+}
+
+static void settings_refresh_device_check(void)
+{
+    SETTINGS_UI *s = &g_settings;
+    DWORD cur = 0, max = 0;
+    int bad = 0;
+    if (g_mon_info_count > 0) {
+        const char *name = (g_selected_mon >= 0 && g_selected_mon < g_mon_info_count)
+                               ? g_mon_infos[g_selected_mon].name
+                               : g_monitor_name;
+        snprintf(s->device_value[0], sizeof(s->device_value[0]), "%d detected - %s",
+                 g_mon_info_count, name && name[0] ? name : "monitor");
+        s->device_severity[0] = 2;
+    } else {
+        settings_copy(s->device_value[0], sizeof(s->device_value[0]), "None detected");
+        s->device_severity[0] = 0;
+        bad = 1;
+    }
+    if (!g_mon_ok) {
+        settings_copy(s->device_value[1], sizeof(s->device_value[1]),
+                      "Monitor handle unavailable");
+        s->device_severity[1] = 0;
+        bad = 1;
+    } else if (vcp_get(0x10, &cur, &max)) {
+        snprintf(s->device_value[1], sizeof(s->device_value[1]),
+                 "Responding - VCP 0x10 reads %lu/%lu", (unsigned long)cur,
+                 (unsigned long)max);
+        s->device_severity[1] = 2;
+    } else {
+        settings_copy(s->device_value[1], sizeof(s->device_value[1]),
+                      "No response - DDC/CI disabled or blocked");
+        s->device_severity[1] = 0;
+        bad = 1;
+    }
+    if (g_mag_ok) {
+        settings_copy(s->device_value[2], sizeof(s->device_value[2]),
+                      "Available - magnification layer ready");
+        s->device_severity[2] = 2;
+    } else {
+        settings_copy(s->device_value[2], sizeof(s->device_value[2]),
+                      "Unavailable - software color disabled");
+        s->device_severity[2] = 1;
+    }
+    settings_copy(s->device_value[3], sizeof(s->device_value[3]),
+                  "Standard user - no administrator required");
+    s->device_severity[3] = 2;
+    s->device_bad = bad;
+    if (bad) {
+        settings_copy(s->device_summary, sizeof(s->device_summary),
+                      "Needs attention - check device access");
+        settings_copy(s->device_hint, sizeof(s->device_hint),
+                      "Enable DDC/CI in the monitor OSD, check the cable, then Refresh check.");
+    } else {
+        settings_copy(s->device_summary, sizeof(s->device_summary),
+                      "Ready - device check passed");
+        settings_copy(s->device_hint, sizeof(s->device_hint),
+                      "Hardware controls and software color are available.");
+    }
+}
+
+static void settings_set_version(void)
+{
+    snprintf(g_settings.current_version, sizeof(g_settings.current_version), "%s",
+             LIGHTMONITOR_VERSION_ANSI);
+}
+
+static void settings_apply_check(int ok, const UPDATER_RELEASE *rel, const char *err)
+{
+    SETTINGS_UI *s = &g_settings;
+    s->busy = 0;
+    s->progress = -1;
+    s->cancel_requested = 0;
+    if (!ok || !rel) {
+        s->state = SET_UPD_ERROR;
+        settings_copy(s->status, sizeof(s->status), "Update check failed");
+        settings_copy(s->detail, sizeof(s->detail),
+                      err && err[0] ? err : "Could not check GitHub releases.");
+        s->update_available = 0;
+        return;
+    }
+    s->release = *rel;
+    s->update_available = rel->update_available;
+    settings_copy(s->latest_version, sizeof(s->latest_version), rel->latest_version);
+    if (rel->update_available) {
+        s->state = SET_UPD_AVAILABLE;
+        snprintf(s->status, sizeof(s->status), "Update available: v%s",
+                 rel->latest_version);
+        if (settings_has_installable(s))
+            settings_copy(s->detail, sizeof(s->detail),
+                          "Setup installer found; SHA-256 is verified before running.");
+        else if (settings_has_portable(s))
+            settings_copy(s->detail, sizeof(s->detail),
+                          "Portable package found; SHA-256 is verified before extraction.");
+        else
+            settings_copy(s->detail, sizeof(s->detail),
+                          "Release has no package with a SHA-256 sidecar.");
+    } else {
+        s->state = SET_UPD_UP_TO_DATE;
+        snprintf(s->status, sizeof(s->status), "Up to date - v%s is the latest version",
+                 LIGHTMONITOR_VERSION_ANSI);
+        settings_copy(s->detail, sizeof(s->detail),
+                      "Update checks run only when you click Check for updates.");
+    }
+}
+
+static void settings_apply_install(int ok, int canceled, const char *err)
+{
+    SETTINGS_UI *s = &g_settings;
+    s->busy = 0;
+    s->progress = -1;
+    s->cancel_requested = 0;
+    s->downloaded_path[0] = '\0';
+    if (ok) {
+        s->state = SET_UPD_DONE;
+        s->update_available = 0;
+        settings_copy(s->status, sizeof(s->status), "Update installed.");
+        settings_copy(s->detail, sizeof(s->detail),
+                      "LightMonitor will restart in the new version.");
+        return;
+    }
+    if (canceled) {
+        s->state = SET_UPD_AVAILABLE;
+        settings_copy(s->status, sizeof(s->status), "Download canceled.");
+        settings_copy(s->detail, sizeof(s->detail), "");
+        return;
+    }
+    s->state = SET_UPD_ERROR;
+    settings_copy(s->status, sizeof(s->status), "Update failed");
+    settings_copy(s->detail, sizeof(s->detail),
+                  err && err[0] ? err : "The update could not be installed.");
+}
+
+static void settings_download_progress(void *pc, int percent)
+{
+    SETTINGS_UI *s = &g_settings;
+    (void)pc;
+    if (InterlockedCompareExchange(&g_update_worker, 0, 0)) {
+        HWND hwnd = g_settings_hwnd;
+        int code = percent;
+        if (percent < 0)
+            code = percent == -1 ? 101 : 102;
+        if (hwnd && IsWindow(hwnd))
+            PostMessageA(hwnd, WM_APP_UPDATE_PROGRESS, (WPARAM)code, 0);
+        return;
+    }
+    if (percent == -1) {
+        s->state = SET_UPD_VERIFYING;
+        s->progress = -1;
+        settings_copy(s->status, sizeof(s->status), "Verifying SHA-256...");
+    } else if (percent == -2) {
+        s->state = SET_UPD_DOWNLOADING;
+        s->progress = -2;
+        settings_copy(s->status, sizeof(s->status), "Downloading update...");
+    } else {
+        s->state = SET_UPD_DOWNLOADING;
+        s->progress = percent;
+        snprintf(s->status, sizeof(s->status), "Downloading update... %d%%", percent);
+    }
+    if (g_settings_hwnd)
+        InvalidateRect(g_settings_hwnd, NULL, FALSE);
+}
+
+static int settings_install_fetch(const UPDATER_RELEASE *rel, int in_worker,
+                                  int *was_canceled, char *err, size_t errsz)
+{
+    const UPDATER_BACKEND *b = settings_backend();
+    const char *name = NULL, *url = NULL, *sha_url = NULL;
+    char dir[MAX_PATH * 2], dest[MAX_PATH * 3], base[UPDATER_NAME_MAX];
+    const char *p;
+    int use_setup = 0;
+    int ok;
+    if (err && errsz)
+        err[0] = '\0';
+    if (was_canceled)
+        *was_canceled = 0;
+    if (rel->has_setup && rel->setup_url[0] && rel->setup_sha_url[0]) {
+        use_setup = 1;
+        name = rel->setup_name;
+        url = rel->setup_url;
+        sha_url = rel->setup_sha_url;
+    } else if (rel->has_portable && rel->portable_url[0] && rel->portable_sha_url[0]) {
+        use_setup = 0;
+        name = rel->portable_name;
+        url = rel->portable_url;
+        sha_url = rel->portable_sha_url;
+    } else {
+        settings_copy(err, errsz,
+                      "Release has no installable asset with a SHA-256 sidecar.");
+        return 0;
+    }
+    if (!settings_update_dir(dir, sizeof(dir))) {
+        settings_copy(err, errsz, "Could not create the update download folder.");
+        return 0;
+    }
+    settings_clean_updates_dir(dir);
+    p = name;
+    for (const char *q = name; q && *q; ++q)
+        if (*q == '\\' || *q == '/')
+            p = q + 1;
+    if (!p || !*p || strstr(p, "..") || strlen(p) >= sizeof(base)) {
+        settings_copy(err, errsz, "Release asset name is invalid.");
+        return 0;
+    }
+    strcpy(base, p);
+    if (strlen(dir) + strlen(base) + 2 >= sizeof(dest)) {
+        settings_copy(err, errsz, "Update download path is too long.");
+        return 0;
+    }
+    snprintf(dest, sizeof(dest), "%s\\%s", dir, base);
+    if (in_worker)
+        PostMessageA(g_settings_hwnd, WM_APP_UPDATE_PROGRESS, 102, 0);
+    ok = updater_download_and_verify(b, url, sha_url, dest,
+                                     settings_download_progress, NULL, &g_update_cancel,
+                                     err, errsz);
+    if (!ok) {
+        int canceled = InterlockedCompareExchange(&g_update_cancel, 0, 0) != 0;
+        DeleteFileA(dest);
+        if (was_canceled)
+            *was_canceled = canceled;
+        return 0;
+    }
+    if (in_worker) {
+        PostMessageA(g_settings_hwnd, WM_APP_UPDATE_PROGRESS, 103, 0);
+    } else {
+        g_settings.state = SET_UPD_INSTALLING;
+        g_settings.progress = -1;
+        settings_copy(g_settings.status, sizeof(g_settings.status), "Installing update...");
+        if (g_settings_hwnd)
+            InvalidateRect(g_settings_hwnd, NULL, FALSE);
+    }
+    ok = use_setup ? b->run_setup(b->ctx, dest, err, errsz)
+                   : b->install_portable(b->ctx, dest, err, errsz);
+    if (!ok) {
+        DeleteFileA(dest);
+        return 0;
+    }
+    if (use_setup) {
+        SetFileAttributesA(dest, FILE_ATTRIBUTE_NORMAL);
+        DeleteFileA(dest);
+    }
+    if (was_canceled)
+        *was_canceled = 0;
+    return 1;
+}
+
+static DWORD WINAPI settings_check_thread(LPVOID unused)
+{
+    UPDATER_RELEASE rel;
+    char err[UPDATER_ERROR_MAX] = "";
+    int ok;
+    (void)unused;
+    memset(&rel, 0, sizeof(rel));
+    ok = updater_check(settings_backend(), LIGHTMONITOR_VERSION_ANSI, &rel, err,
+                       sizeof(err));
+    if (ok)
+        g_bg_release = rel;
+    else
+        settings_copy(g_bg_error, sizeof(g_bg_error), err);
+    InterlockedExchange(&g_update_worker, 0);
+    if (g_settings_hwnd && IsWindow(g_settings_hwnd))
+        PostMessageA(g_settings_hwnd, WM_APP_UPDATE_DONE,
+                     ok ? UPDATE_DONE_CHECK_OK : UPDATE_DONE_CHECK_FAIL, 0);
+    return 0;
+}
+
+static DWORD WINAPI settings_install_thread(LPVOID unused)
+{
+    UPDATER_RELEASE rel = g_bg_release;
+    char err[UPDATER_ERROR_MAX] = "";
+    int canceled = 0;
+    int ok;
+    (void)unused;
+    ok = settings_install_fetch(&rel, 1, &canceled, err, sizeof(err));
+    settings_copy(g_bg_error, sizeof(g_bg_error), err);
+    InterlockedExchange(&g_update_worker, 0);
+    if (g_settings_hwnd && IsWindow(g_settings_hwnd))
+        PostMessageA(g_settings_hwnd, WM_APP_UPDATE_DONE,
+                     ok ? UPDATE_DONE_INSTALL_OK
+                        : (canceled ? UPDATE_DONE_CANCELED : UPDATE_DONE_INSTALL_FAIL),
+                     0);
+    return 0;
+}
+
+static void settings_start_check(HWND hwnd)
+{
+    SETTINGS_UI *s = &g_settings;
+    if (s->busy || s->state == SET_UPD_CHECKING || s->state == SET_UPD_DOWNLOADING ||
+        s->state == SET_UPD_VERIFYING || s->state == SET_UPD_INSTALLING)
+        return;
+    s->state = SET_UPD_CHECKING;
+    s->progress = -1;
+    s->busy = 1;
+    s->update_available = 0;
+    s->downloaded_path[0] = '\0';
+    settings_copy(s->status, sizeof(s->status), "Checking for updates...");
+    settings_copy(s->detail, sizeof(s->detail),
+                  "Querying GitHub releases for LightSuite/LightMonitor.");
+    if (hwnd)
+        InvalidateRect(hwnd, NULL, FALSE);
+    if (g_dev) {
+        /* DEV production uses the real backend, which refuses network; test
+           harnesses inject a local fake backend and drive this synchronously. */
+        UPDATER_RELEASE rel;
+        char err[UPDATER_ERROR_MAX] = "";
+        int ok;
+        memset(&rel, 0, sizeof(rel));
+        ok = updater_check(settings_backend(), LIGHTMONITOR_VERSION_ANSI, &rel, err,
+                           sizeof(err));
+        settings_apply_check(ok, &rel, err);
+        if (hwnd)
+            InvalidateRect(hwnd, NULL, FALSE);
+        return;
+    }
+    InterlockedExchange(&g_update_cancel, 0);
+    InterlockedExchange(&g_update_worker, 1);
+    {
+        HANDLE th = CreateThread(NULL, 0, settings_check_thread, NULL, 0, NULL);
+        if (th) {
+            CloseHandle(th);
+        } else {
+            InterlockedExchange(&g_update_worker, 0);
+            s->busy = 0;
+            s->state = SET_UPD_ERROR;
+            settings_copy(s->status, sizeof(s->status), "Update check failed");
+            settings_copy(s->detail, sizeof(s->detail),
+                          "Could not start the update check worker.");
+        }
+    }
+}
+
+static void settings_start_install(HWND hwnd)
+{
+    SETTINGS_UI *s = &g_settings;
+    if (s->busy || !s->update_available || s->state == SET_UPD_DONE)
+        return;
+    if (!settings_has_installable(s) && !settings_has_portable(s)) {
+        s->state = SET_UPD_ERROR;
+        settings_copy(s->status, sizeof(s->status), "Update failed");
+        settings_copy(s->detail, sizeof(s->detail),
+                      "Release has no installable asset with a SHA-256 sidecar.");
+        if (hwnd)
+            InvalidateRect(hwnd, NULL, FALSE);
+        return;
+    }
+    s->state = SET_UPD_DOWNLOADING;
+    s->progress = 0;
+    s->busy = 1;
+    s->cancel_requested = 0;
+    settings_copy(s->status, sizeof(s->status), "Preparing update...");
+    settings_copy(s->detail, sizeof(s->detail),
+                  "Downloading and verifying the release package.");
+    InterlockedExchange(&g_update_cancel, 0);
+    g_bg_release = s->release;
+    if (hwnd)
+        InvalidateRect(hwnd, NULL, FALSE);
+    if (g_dev) {
+        char err[UPDATER_ERROR_MAX] = "";
+        int canceled = 0;
+        int ok;
+        InterlockedExchange(&g_update_worker, 0);
+        ok = settings_install_fetch(&s->release, 0, &canceled, err, sizeof(err));
+        settings_apply_install(ok, canceled, err);
+        if (hwnd)
+            InvalidateRect(hwnd, NULL, FALSE);
+        return;
+    }
+    InterlockedExchange(&g_update_worker, 1);
+    {
+        HANDLE th = CreateThread(NULL, 0, settings_install_thread, NULL, 0, NULL);
+        if (th) {
+            CloseHandle(th);
+        } else {
+            InterlockedExchange(&g_update_worker, 0);
+            settings_apply_install(0, 0, "Could not start the update worker.");
+        }
+    }
+}
+
+static void settings_cancel_download(HWND hwnd)
+{
+    SETTINGS_UI *s = &g_settings;
+    if (!s->busy || (s->state != SET_UPD_DOWNLOADING && s->state != SET_UPD_VERIFYING))
+        return;
+    InterlockedExchange(&g_update_cancel, 1);
+    s->cancel_requested = 1;
+    settings_copy(s->status, sizeof(s->status), "Canceling download...");
+    if (hwnd)
+        InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static INT_PTR settings_handle_update_message(UINT msg, WPARAM wp)
+{
+    SETTINGS_UI *s = &g_settings;
+    if (msg == WM_APP_UPDATE_PROGRESS) {
+        int code = (int)wp;
+        if (code >= 0 && code <= 100) {
+            s->state = SET_UPD_DOWNLOADING;
+            s->progress = code;
+            snprintf(s->status, sizeof(s->status), "Downloading update... %d%%", code);
+        } else if (code == 101) {
+            s->state = SET_UPD_VERIFYING;
+            s->progress = -1;
+            settings_copy(s->status, sizeof(s->status), "Verifying SHA-256...");
+        } else if (code == 102) {
+            s->state = SET_UPD_DOWNLOADING;
+            s->progress = -2;
+            settings_copy(s->status, sizeof(s->status), "Downloading update...");
+        } else if (code == 103) {
+            s->state = SET_UPD_INSTALLING;
+            s->progress = -1;
+            settings_copy(s->status, sizeof(s->status), "Installing update...");
+        }
+        if (g_settings_hwnd)
+            InvalidateRect(g_settings_hwnd, NULL, FALSE);
+        return 1;
+    }
+    if (msg == WM_APP_UPDATE_DONE) {
+        switch (wp) {
+        case UPDATE_DONE_CHECK_OK:
+            settings_apply_check(1, &g_bg_release, "");
+            break;
+        case UPDATE_DONE_CHECK_FAIL:
+            settings_apply_check(0, NULL, g_bg_error);
+            break;
+        case UPDATE_DONE_INSTALL_OK:
+            settings_apply_install(1, 0, "");
+            if (g_settings_hwnd)
+                InvalidateRect(g_settings_hwnd, NULL, FALSE);
+            if (g_main && IsWindow(g_main))
+                PostMessageA(g_main, WM_APP_QUIT, 0, 0);
+            return 1;
+        case UPDATE_DONE_CANCELED:
+            settings_apply_install(0, 1, "");
+            break;
+        default:
+            settings_apply_install(0, 0, g_bg_error);
+            break;
+        }
+        if (g_settings_hwnd)
+            InvalidateRect(g_settings_hwnd, NULL, FALSE);
+        return 1;
+    }
+    return 0;
+}
+
+static int settings_action_enabled(const SETTINGS_UI *s, int act)
+{
+    int busy = s->busy || s->state == SET_UPD_CHECKING || s->state == SET_UPD_DOWNLOADING ||
+               s->state == SET_UPD_VERIFYING || s->state == SET_UPD_INSTALLING;
+    switch (act) {
+    case SET_ACT_REFRESH:
+        return !busy;
+    case SET_ACT_CHECK:
+        return !busy && s->state != SET_UPD_DONE;
+    case SET_ACT_INSTALL:
+        if (s->state == SET_UPD_DOWNLOADING || s->state == SET_UPD_VERIFYING)
+            return 1;
+        if (busy)
+            return 0;
+        return s->update_available && s->state != SET_UPD_DONE &&
+               (settings_has_installable(s) || settings_has_portable(s));
+    case SET_ACT_CLOSE:
+        return !busy;
+    default:
+        return 0;
+    }
+}
+
+static void settings_layout(SETTINGS_UI *s, int w, int h)
+{
+    const int left = S(UI_CARD_X + UI_CARD_INSET);
+    const int right = w - S(UI_CARD_X + UI_CARD_INSET);
+    const int dev_top = S(UI_DEVICE_Y);
+    const int upd_top = S(UI_UPDATE_Y);
+    const int upd_bottom = upd_top + S(UI_UPDATE_H);
+    const int btn_top = upd_bottom - S(16) - S(UI_BUTTON_H);
+    (void)h;
+    s->rc_refresh = (RECT){ right - S(108), dev_top + S(8), right,
+                            dev_top + S(8) + S(UI_BUTTON_H) };
+    s->rc_close = (RECT){ w - S(UI_CARD_X + 16) - S(96), S(23),
+                          w - S(UI_CARD_X + 16), S(23) + S(UI_HEADER_BUTTON_H) };
+    s->rc_check = (RECT){ left, btn_top, left + S(152), btn_top + S(UI_BUTTON_H) };
+    s->rc_install = (RECT){ right - S(176), btn_top, right, btn_top + S(UI_BUTTON_H) };
+}
+
+static int settings_rect_has(const RECT *r, POINT p)
+{
+    return p.x >= r->left - S(3) && p.x < r->right + S(3) &&
+           p.y >= r->top - S(3) && p.y < r->bottom + S(3);
+}
+
+static int settings_hit(const SETTINGS_UI *s, POINT p)
+{
+    if (settings_rect_has(&s->rc_refresh, p))
+        return SET_ACT_REFRESH;
+    if (settings_rect_has(&s->rc_install, p))
+        return SET_ACT_INSTALL;
+    if (settings_rect_has(&s->rc_check, p))
+        return SET_ACT_CHECK;
+    if (settings_rect_has(&s->rc_close, p))
+        return SET_ACT_CLOSE;
+    return SET_ACT_NONE;
+}
+
+static COLORREF settings_severity_color(int sev)
+{
+    if (sev == 2)
+        return T.good;
+    if (sev == 1)
+        return T.warn;
+    return T.bad;
+}
+
+static COLORREF settings_status_color(const SETTINGS_UI *s)
+{
+    if (s->state == SET_UPD_ERROR)
+        return T.bad;
+    if (s->state == SET_UPD_DONE)
+        return T.good;
+    if (s->state == SET_UPD_AVAILABLE || s->state == SET_UPD_DOWNLOADING ||
+        s->state == SET_UPD_VERIFYING || s->state == SET_UPD_INSTALLING)
+        return T.accent;
+    return T.text2;
+}
+
+static void settings_paint(HDC target, int w, int h, const SETTINGS_UI *s)
+{
+    SETTINGS_UI tmp = *s;
+    CANVAS c;
+    const int cx = S(UI_CARD_X);
+    const int left = S(UI_CARD_X + UI_CARD_INSET);
+    const int right = w - S(UI_CARD_X + UI_CARD_INSET);
+    const int dev_top = S(UI_DEVICE_Y);
+    const int upd_top = S(UI_UPDATE_Y);
+    char subtitle[96];
+    if (!canvas_begin(&c, target, w, h, T.bg))
+        return;
+    settings_layout(&tmp, w, h);
+
+    /* Header card (LightAPO geometry: title 26 display, subtitle 11 small). */
+    ui_draw_card(&c, cx, S(UI_HEADER_Y), w - cx, S(UI_HEADER_Y + UI_HEADER_H));
+    canvas_text_font(&c, g_font_header, "Settings",
+                     (RECT){ cx + S(16), S(8), w - cx - S(16), S(42) }, DT_LEFT, T.text);
+    snprintf(subtitle, sizeof(subtitle), "Device readiness and updates - LightMonitor v%s%s",
+             LIGHTMONITOR_VERSION_ANSI, g_dev ? " (DEV)" : "");
+    canvas_text_font(&c, g_font_small_ui, subtitle,
+                     (RECT){ cx + S(16), S(42), tmp.rc_close.left - S(8), S(58) },
+                     DT_LEFT | DT_END_ELLIPSIS, T.text2);
+    ui_draw_button(&c, tmp.rc_close, "Close",
+                   settings_action_enabled(s, SET_ACT_CLOSE),
+                   s->pressed_action == SET_ACT_CLOSE,
+                   s->hover_action == SET_ACT_CLOSE);
+
+    /* Device readiness card. */
+    ui_draw_card(&c, cx, dev_top, w - cx, dev_top + S(UI_DEVICE_H));
+    canvas_text_font(&c, g_font_small_strong, "Device readiness",
+                     (RECT){ left, dev_top + S(8), tmp.rc_refresh.left - S(8),
+                             dev_top + S(24) },
+                     DT_LEFT, T.text2);
+    ui_draw_button(&c, tmp.rc_refresh, "Refresh check",
+                   settings_action_enabled(s, SET_ACT_REFRESH),
+                   s->pressed_action == SET_ACT_REFRESH,
+                   s->hover_action == SET_ACT_REFRESH);
+    canvas_text_font(&c, g_font, s->device_summary,
+                     (RECT){ left, dev_top + S(30), tmp.rc_refresh.left - S(8),
+                             dev_top + S(52) },
+                     DT_LEFT | DT_END_ELLIPSIS, s->device_bad ? T.bad : T.good);
+    {
+        static const char *labels[4] = { "Monitors", "DDC/CI probe", "Software color",
+                                         "Permissions" };
+        for (int i = 0; i < 4; ++i) {
+            int y = dev_top + S(56) + S(UI_ROW_H) * i;
+            canvas_text_w(&c, g_font_icon_small,
+                          s->device_severity[i] == 2 ? L"\uE73E" : L"\uE7BA",
+                          (RECT){ left, y, left + S(16), y + S(24) }, DT_CENTER,
+                          settings_severity_color(s->device_severity[i]));
+            canvas_text_font(&c, g_font_small_ui, labels[i],
+                             (RECT){ left + S(22), y, left + S(146), y + S(24) },
+                             DT_LEFT, T.text2);
+            canvas_text_font(&c, g_font, s->device_value[i],
+                             (RECT){ left + S(150), y, right, y + S(24) },
+                             DT_LEFT | DT_END_ELLIPSIS, T.text);
+        }
+    }
+    canvas_text_font(&c, g_font_small_ui, s->device_hint,
+                     (RECT){ left, dev_top + S(162), right, dev_top + S(178) },
+                     DT_LEFT | DT_END_ELLIPSIS,
+                     s->device_bad ? T.bad : T.text2);
+
+    /* Updates card: plain LightAPO buttons, accent progress and status colors. */
+    ui_draw_card(&c, cx, upd_top, w - cx, upd_top + S(UI_UPDATE_H));
+    canvas_text_font(&c, g_font_small_strong, "Updates",
+                     (RECT){ left, upd_top + S(8), right, upd_top + S(24) },
+                     DT_LEFT, T.text2);
+    canvas_text_font(&c, g_font, s->status,
+                     (RECT){ left, upd_top + S(26), right, upd_top + S(48) },
+                     DT_LEFT | DT_END_ELLIPSIS, settings_status_color(s));
+    canvas_text_font(&c, g_font_small_ui, s->detail,
+                     (RECT){ left, upd_top + S(48), right, upd_top + S(64) },
+                     DT_LEFT | DT_END_ELLIPSIS, T.text2);
+    if (s->state == SET_UPD_DOWNLOADING || s->state == SET_UPD_VERIFYING ||
+        s->state == SET_UPD_INSTALLING) {
+        int px0 = left, px1 = right, py0 = upd_top + S(72), py1 = py0 + S(6);
+        int fill_pct = s->state == SET_UPD_DOWNLOADING && s->progress >= 0 ? s->progress
+                       : s->state == SET_UPD_DOWNLOADING ? 10
+                       : 100;
+        if (fill_pct < 0)
+            fill_pct = 0;
+        if (fill_pct > 100)
+            fill_pct = 100;
+        round_fill(&c, px0, py0, px1, py1, S(3), T.track);
+        if (fill_pct > 0) {
+            int fx = px0 + (int)((long long)(px1 - px0) * fill_pct / 100);
+            if (fx > px0)
+                round_fill(&c, px0, py0, fx, py1, S(3), T.accent);
+        }
+    }
+    {
+        const char *check_label = s->state == SET_UPD_CHECKING ? "Checking..."
+                                                               : "Check for updates";
+        const char *install_label = (s->state == SET_UPD_DOWNLOADING ||
+                                     s->state == SET_UPD_VERIFYING) ? "Cancel download"
+                                    : s->state == SET_UPD_INSTALLING ? "Installing..."
+                                                                    : "Download & Install";
+        ui_draw_button(&c, tmp.rc_check, check_label,
+                       settings_action_enabled(s, SET_ACT_CHECK),
+                       s->pressed_action == SET_ACT_CHECK,
+                       s->hover_action == SET_ACT_CHECK);
+        ui_draw_button(&c, tmp.rc_install, install_label,
+                       settings_action_enabled(s, SET_ACT_INSTALL),
+                       s->pressed_action == SET_ACT_INSTALL,
+                       s->hover_action == SET_ACT_INSTALL);
+    }
+    canvas_end(&c, 0, 0);
+}
+
+static void settings_do_action(HWND hwnd, SETTINGS_UI *s, int action)
+{
+    if (action == SET_ACT_NONE)
+        return;
+    if (!settings_action_enabled(s, action)) {
+        if (action == SET_ACT_CLOSE && s->busy)
+            return;
+        return;
+    }
+    switch (action) {
+    case SET_ACT_REFRESH:
+        settings_refresh_device_check();
+        if (hwnd)
+            InvalidateRect(hwnd, NULL, FALSE);
+        break;
+    case SET_ACT_CHECK:
+        settings_refresh_device_check();
+        settings_start_check(hwnd);
+        break;
+    case SET_ACT_INSTALL:
+        if (s->state == SET_UPD_DOWNLOADING || s->state == SET_UPD_VERIFYING)
+            settings_cancel_download(hwnd);
+        else
+            settings_start_install(hwnd);
+        break;
+    case SET_ACT_CLOSE:
+        if (!s->busy) {
+            if (hwnd && IsWindow(hwnd))
+                DestroyWindow(hwnd);
+            else
+                g_settings_hwnd = NULL;
+        }
+        break;
+    }
+}
+
+static int settings_cycle_focus(SETTINGS_UI *s, int direction)
+{
+    static const int order[4] = { SET_ACT_REFRESH, SET_ACT_CHECK, SET_ACT_INSTALL,
+                                  SET_ACT_CLOSE };
+    int idx = 0;
+    for (int i = 0; i < 4; ++i)
+        if (order[i] == s->focus_action)
+            idx = i;
+    for (int step = 0; step < 4; ++step) {
+        idx = (idx + direction + 4) % 4;
+        if (settings_action_enabled(s, order[idx])) {
+            s->focus_action = order[idx];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_CREATE:
+        g_settings_hwnd = hwnd;
+        if (!g_settings.busy) {
+            if (g_settings.state == SET_UPD_CHECKING ||
+                g_settings.state == SET_UPD_DOWNLOADING ||
+                g_settings.state == SET_UPD_VERIFYING ||
+                g_settings.state == SET_UPD_INSTALLING) {
+                g_settings.state = g_settings.update_available ? SET_UPD_AVAILABLE
+                                                               : SET_UPD_IDLE;
+                g_settings.progress = -1;
+            }
+            if (!g_settings.status[0]) {
+                settings_copy(g_settings.status, sizeof(g_settings.status),
+                              "Not checked yet");
+                settings_copy(g_settings.detail, sizeof(g_settings.detail),
+                              "Click Check for updates to query GitHub releases.");
+            }
+        }
+        settings_set_version();
+        settings_refresh_device_check();
+        return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        RECT rc;
+        HDC dc = BeginPaint(hwnd, &ps);
+        GetClientRect(hwnd, &rc);
+        settings_paint(dc, rc.right, rc.bottom, &g_settings);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_MOUSEMOVE: {
+        POINT pt;
+        RECT rc;
+        int hit;
+        GetClientRect(hwnd, &rc);
+        settings_layout(&g_settings, rc.right, rc.bottom);
+        pt.x = GET_X_LPARAM(lp);
+        pt.y = GET_Y_LPARAM(lp);
+        hit = settings_hit(&g_settings, pt);
+        if (hit != g_settings.hover_action) {
+            g_settings.hover_action = hit;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        {
+            TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hwnd, 0 };
+            TrackMouseEvent(&tme);
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        if (g_settings.hover_action != SET_ACT_NONE ||
+            g_settings.pressed_action != SET_ACT_NONE) {
+            g_settings.hover_action = SET_ACT_NONE;
+            g_settings.pressed_action = SET_ACT_NONE;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
+    case WM_LBUTTONDOWN: {
+        POINT pt;
+        RECT rc;
+        int hit;
+        GetClientRect(hwnd, &rc);
+        settings_layout(&g_settings, rc.right, rc.bottom);
+        pt.x = GET_X_LPARAM(lp);
+        pt.y = GET_Y_LPARAM(lp);
+        hit = settings_hit(&g_settings, pt);
+        if (hit != SET_ACT_NONE && settings_action_enabled(&g_settings, hit)) {
+            g_settings.focus_action = hit;
+            g_settings.pressed_action = hit;
+            g_settings.hover_action = hit;
+            SetCapture(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        POINT pt;
+        RECT rc;
+        int hit, action;
+        GetClientRect(hwnd, &rc);
+        settings_layout(&g_settings, rc.right, rc.bottom);
+        pt.x = GET_X_LPARAM(lp);
+        pt.y = GET_Y_LPARAM(lp);
+        hit = settings_hit(&g_settings, pt);
+        action = g_settings.pressed_action;
+        g_settings.pressed_action = SET_ACT_NONE;
+        if (GetCapture() == hwnd)
+            ReleaseCapture();
+        if (action != SET_ACT_NONE && hit == action)
+            settings_do_action(hwnd, &g_settings, action);
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    }
+    case WM_CAPTURECHANGED:
+        if (g_settings.pressed_action != SET_ACT_NONE) {
+            g_settings.pressed_action = SET_ACT_NONE;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE) {
+            settings_do_action(hwnd, &g_settings, SET_ACT_CLOSE);
+            return 0;
+        }
+        if (wp == VK_TAB) {
+            if (settings_cycle_focus(&g_settings, (GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1))
+                InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        if (wp == VK_RETURN || wp == VK_SPACE) {
+            settings_do_action(hwnd, &g_settings, g_settings.focus_action);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        return 0;
+    case WM_SETTINGCHANGE:
+        load_theme();
+        apply_window_theme(hwnd);
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    case WM_CLOSE:
+        if (g_settings.busy)
+            return 0;
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        if (g_settings_hwnd == hwnd)
+            g_settings_hwnd = NULL;
+        return 0;
+    default:
+        if (msg == WM_APP_UPDATE_PROGRESS || msg == WM_APP_UPDATE_DONE)
+            return settings_handle_update_message(msg, wp);
+        break;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static void settings_open(HWND owner)
+{
+    HINSTANCE inst = GetModuleHandleA(NULL);
+    WNDCLASSA wc;
+    RECT rc;
+    DWORD style;
+    HWND hwnd;
+    if (g_settings_hwnd && IsWindow(g_settings_hwnd)) {
+        ShowWindow(g_settings_hwnd, SW_SHOW);
+        force_foreground(g_settings_hwnd);
+        return;
+    }
+    if (!InterlockedCompareExchange(&g_update_worker, 0, 0) && g_settings.busy) {
+        g_settings.busy = 0;
+        if (g_settings.state == SET_UPD_CHECKING ||
+            g_settings.state == SET_UPD_DOWNLOADING ||
+            g_settings.state == SET_UPD_VERIFYING ||
+            g_settings.state == SET_UPD_INSTALLING) {
+            g_settings.state = g_settings.update_available ? SET_UPD_AVAILABLE
+                                                           : SET_UPD_IDLE;
+            g_settings.progress = -1;
+        }
+    }
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = settings_wnd_proc;
+    wc.hInstance = inst;
+    wc.hIcon = g_icon_big;
+    wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
+    wc.hbrBackground = NULL;
+    wc.lpszClassName = dev_settings_class();
+    if (!RegisterClassA(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+        return;
+    style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    rc.left = 0;
+    rc.top = 0;
+    rc.right = S(560);
+    rc.bottom = S(440);
+    AdjustWindowRect(&rc, style, FALSE);
+    hwnd = CreateWindowExA(0, wc.lpszClassName, dev_settings_title(), style,
+                           CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left,
+                           rc.bottom - rc.top, owner, NULL, inst, NULL);
+    if (!hwnd)
+        return;
+    g_settings_hwnd = hwnd;
+    apply_window_theme(hwnd);
+    center_window(hwnd);
+    ShowWindow(hwnd, SW_SHOWNORMAL);
+    UpdateWindow(hwnd);
+    force_foreground(hwnd);
+}
+
 /* ---------------- LightLink bus (LightSuite hub integration) -------------- */
 
 #define LIGHTLINK_APP_KEY "monitor"
@@ -2929,6 +4101,7 @@ static void show_tray_context_menu(HWND hwnd)
     AppendMenuA(menu, MF_STRING | (tray_mini_enabled() ? MF_CHECKED : MF_UNCHECKED),
                 ID_TRAY_SHOW_MINI, "Show quick panel");
     AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuA(menu, MF_STRING, ID_TRAY_SETTINGS, "Settings...");
     AppendMenuA(menu, MF_STRING, ID_QUIT, "Quit");
     POINT pt;
     GetCursorPos(&pt);
@@ -2939,6 +4112,8 @@ static void show_tray_context_menu(HWND hwnd)
     PostMessageA(hwnd, WM_NULL, 0, 0);
     if (cmd == ID_TRAY_SHOW_MINI)
         tray_mini_set(!tray_mini_enabled());
+    else if (cmd == ID_TRAY_SETTINGS)
+        settings_open(hwnd);
     else if (cmd == ID_QUIT)
         PostMessageA(hwnd, WM_APP_QUIT, 0, 0);
 }
@@ -2985,6 +4160,11 @@ static void create_controls(HWND hwnd)
     HWND head_mon = CreateWindowExA(0, "STATIC", "Monitor (hardware)", WS_CHILD | WS_VISIBLE,
                                     S(28), S(20), S(220), S(18), hwnd,
                                     (HMENU)(INT_PTR)ID_HEAD_MON, inst, NULL);
+    HWND settings = CreateWindowExA(0, "BUTTON", "Settings",
+                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                    S(304), S(12), S(88), S(32), hwnd,
+                                    (HMENU)(INT_PTR)ID_SETTINGS, inst, NULL);
+    g_button_proc = subclass(settings, button_proc);
     HWND head_drv = CreateWindowExA(0, "STATIC", "Driver (software)", WS_CHILD | WS_VISIBLE,
                                     S(28), S(398), S(220), S(18), hwnd,
                                     (HMENU)(INT_PTR)ID_HEAD_DRV, inst, NULL);
@@ -3240,6 +4420,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             refresh_all(hwnd);
             return 0;
         }
+        if (id == ID_SETTINGS && code == BN_CLICKED) {
+            settings_open(hwnd);
+            return 0;
+        }
         if (id == ID_STARTUP && code == BN_CLICKED) {
             int enable = !startup_is_enabled();
             if (startup_set_enabled(enable)) {
@@ -3398,12 +4582,26 @@ static void ensure_shortcut(int csidl)
         CoUninitialize();
 }
 
+static int shortcut_exists_in(int csidl, const WCHAR *name)
+{
+    WCHAR folder[MAX_PATH];
+    WCHAR path[MAX_PATH];
+    if (!SHGetSpecialFolderPathW(NULL, folder, csidl, FALSE))
+        return 0;
+    wsprintfW(path, L"%s\\%s", folder, name);
+    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
 static void ensure_shortcuts(void)
 {
     if (g_dev)
         return; /* DEV gate: no shortcut writes */
-    ensure_shortcut(CSIDL_DESKTOPDIRECTORY);
-    ensure_shortcut(CSIDL_PROGRAMS);
+    /* All-users installs keep only the machine-wide shortcuts that setup
+       creates; portable runs (no machine-wide links) keep per-user ones. */
+    if (!shortcut_exists_in(CSIDL_COMMON_DESKTOPDIRECTORY, L"LightMonitor.lnk"))
+        ensure_shortcut(CSIDL_DESKTOPDIRECTORY);
+    if (!shortcut_exists_in(CSIDL_COMMON_PROGRAMS, L"LightMonitor.lnk"))
+        ensure_shortcut(CSIDL_PROGRAMS);
 }
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
@@ -3420,6 +4618,31 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
                     "Aborting instead of touching the installed app's data.",
                     "LightMonitor DEV", MB_ICONERROR | MB_OK);
         return 1;
+    }
+    if (cmdline && strstr(cmdline, "--apply-portable-update") != NULL) {
+        /* Internal one-shot helper spawned by the portable update fallback. */
+        int wargc = 0, rc = 1;
+        LPWSTR *wargv;
+        if (g_dev)
+            return 1;
+        wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+        if (!wargv)
+            return 1;
+        for (int i = 1; i + 3 < wargc; ++i) {
+            if (wcscmp(wargv[i], L"--apply-portable-update") == 0) {
+                char stage[MAX_PATH * 4], zip[MAX_PATH * 4];
+                if (WideCharToMultiByte(CP_UTF8, 0, wargv[i + 1], -1, stage, sizeof(stage),
+                                        NULL, NULL) > 0 &&
+                    WideCharToMultiByte(CP_UTF8, 0, wargv[i + 2], -1, zip, sizeof(zip),
+                                        NULL, NULL) > 0) {
+                    unsigned long pid = (unsigned long)wcstoul(wargv[i + 3], NULL, 10);
+                    rc = updater_run_portable_helper(stage, zip, pid);
+                }
+                break;
+            }
+        }
+        LocalFree(wargv);
+        return rc;
     }
     if (dev_aumid())
         SetCurrentProcessExplicitAppUserModelID(dev_aumid());
@@ -3458,19 +4681,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
         return 0;
     }
 
+    updates_cleanup_on_start();
     if (!g_dev)
         lightlink_init(LIGHTLINK_APP_KEY);
 
-    SetProcessDPIAware(); /* sharp text on scaled displays */
+    dpi_enable(); /* PerMonitorV2 runtime fallback (manifest is primary) */
     HDC screen = GetDC(NULL);
     g_dpi = GetDeviceCaps(screen, LOGPIXELSX);
     ReleaseDC(NULL, screen);
     load_theme();
-    g_font = make_font(14, "Segoe UI Variable Text");
-    g_font_strong = make_font_weight(14, FW_SEMIBOLD, "Segoe UI Variable Text");
-    g_font_small = make_font(12, "Segoe UI Variable Small");
-    g_font_icon = make_font_weight(16, FW_NORMAL, "Segoe MDL2 Assets");
-    g_font_icon_small = make_font_weight(12, FW_NORMAL, "Segoe MDL2 Assets");
+    create_app_fonts();
 
     INITCOMMONCONTROLSEX icc;
     icc.dwSize = sizeof(icc);
