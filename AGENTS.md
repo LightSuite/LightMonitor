@@ -12,7 +12,7 @@ Read `docs/agents/memory.md` first and update it at task close.
 - `src/lightmonitor.c`: GUI, DDC layer, software color, startup/shortcuts, LightLink, DEV
   sandbox (single large file).
 - `src/lightmonitor-cli.c`: standalone CLI sharing the DDC layer; `--dev` supported.
-- `src/lightlink.c/.h`: vendored file bus (`%LOCALAPPDATA%\LightSuite\link\state\monitor.state`,
+- `src/lightlink.c` and `src/lightlink.h`: vendored file bus (`%LOCALAPPDATA%\LightSuite\link\state\monitor.state`,
   `cmd\monitor\*.cmd`, atomic rename).
 - `src/app_version.h`: single version source. `src/setup/`: installer/uninstaller with
   embedded payload and `src/setup/ui/*`.
@@ -52,8 +52,9 @@ Read `docs/agents/memory.md` first and update it at task close.
   paths/drive letters: use `GetModuleFileName*`, `SHGetSpecialFolderPathW`,
   `HKCU\Software\LightMonitor(-DEV)`.
 - Never run production `LightMonitor.exe` or the installed copy in agent tests; only
-  `LightMonitor-DEV.exe`/`--dev` under parent phase-2 permission. Never touch `dist/` or
-  tag/bump version without explicit request.
+  `LightMonitor-DEV.exe`/`--dev` under parent phase-2 permission. Local delivery installs/
+  relaunches the latest build per the global delivery rule; never touch `dist/` or tag/bump
+  version without explicit request.
 
 ## Invariants
 
