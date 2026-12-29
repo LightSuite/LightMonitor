@@ -626,8 +626,7 @@ static int test_settings_update_flow(void)
     EXPECT(g_settings.update_available == 1);
     EXPECT(strstr(g_settings.status, "Update available: v9.9.9") != NULL);
     EXPECT(strstr(g_settings.detail, "SHA-256") != NULL);
-    EXPECT(settings_action_enabled(&g_settings, SET_ACT_CHECK) == 1);
-    EXPECT(settings_action_enabled(&g_settings, SET_ACT_INSTALL) == 1);
+    EXPECT(settings_action_enabled(&g_settings, SET_ACT_UPDATE) == 1);
 
     /* 2. Download -> verify SHA-256 -> run setup. */
     settings_start_install(NULL);
@@ -673,7 +672,7 @@ static int test_settings_update_flow(void)
     settings_copy(g_settings.release.setup_url, sizeof(g_settings.release.setup_url), "u");
     settings_copy(g_settings.release.setup_sha_url, sizeof(g_settings.release.setup_sha_url), "s");
     InterlockedExchange(&g_update_cancel, 0);
-    settings_do_action(NULL, &g_settings, SET_ACT_INSTALL);
+    settings_do_action(NULL, &g_settings, SET_ACT_UPDATE);
     EXPECT(g_settings.cancel_requested == 1);
     EXPECT(InterlockedCompareExchange(&g_update_cancel, 0, 0) == 1);
     EXPECT(strcmp(g_settings.status, "Canceling download...") == 0);

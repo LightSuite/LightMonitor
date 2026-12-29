@@ -41,8 +41,8 @@ Counts: 36 rows — probado 27, falla 0, no cubrible 8, pendiente 1.
 |---|---|---|---|
 | Device readiness summary + rows: monitors detected, DDC/CI VCP 0x10 probe, software color layer, standard-user permissions; repair hint | `lightmonitor.c` (`settings_refresh_device_check`, `settings_paint`) | probado | `settings-updater 01-02`, renders `settings/ready,no-monitor`; real DDC/CI hardware no cubrible |
 | Refresh check button (`SET_ACT_REFRESH`) re-probes readiness | `lightmonitor.c` (`settings_do_action`) | probado | `settings-updater 02` (fake VCP failure -> bad + hint, recovery) |
-| Check for updates (`SET_ACT_CHECK`): GitHub release parse, version compare, update available/up-to-date/error/DEV wall | `lightmonitor.c` (`settings_start_check`), `updater.c` | probado | `settings-updater 03,08`, renders `settings/up-to-date,no-monitor`; unit tests `updater_parse`, `settings_update`; real WinHTTP/GitHub no cubrible |
-| Download & Install (`SET_ACT_INSTALL`): download progress, SHA-256 sidecar verify (BCrypt), setup elevated unattended or portable fallback, mismatch cleanup, cancel | `lightmonitor.c` (`settings_start_install`, `settings_install_fetch`), `updater.c` | probado | `settings-updater 04-07`, render `settings/downloading`; pure tests `updater_verify`, `settings_update`; real UAC/setup/portable helper no cubrible (covered by local delivery/acceptance) |
+| Single adaptive update button (`SET_ACT_UPDATE`): Check for updates (`SET_UPD_IDLE/UP_TO_DATE/CHECKING/ERROR`) -> Download & install (`SET_UPD_AVAILABLE`) -> Cancel download (`SET_UPD_DOWNLOADING/VERIFYING`) -> Installing... -> Update installed; GitHub release parse, version compare, error/DEV wall | `lightmonitor.c` (`settings_start_check`, `settings_update_label`, `settings_do_action`), `updater.c` | probado | `settings-updater 03,04,07,08`, renders `settings/ready,up-to-date,no-monitor,downloading`; unit tests `updater_parse`, `settings_update`; real WinHTTP/GitHub no cubrible |
+| Download/install flow (`SET_ACT_UPDATE`): download progress bar below the button (track/accent, 6px, radius 3, full card width), SHA-256 sidecar verify (BCrypt), setup elevated unattended or portable fallback, mismatch cleanup, cancel | `lightmonitor.c` (`settings_start_install`, `settings_install_fetch`), `updater.c` | probado | `settings-updater 04-07`, render `settings/downloading`; pure tests `updater_verify`, `settings_update`; real UAC/setup/portable helper no cubrible (covered by local delivery/acceptance) |
 | Keyboard hover/focus/Tab/Enter/Esc close blocked while busy | `lightmonitor.c` (`settings_wnd_proc`) | no cubrible | real window message loop; hit-testing hover/click driven via `settings-updater` |
 | Native real `LightMonitorSettings` window creation/centering/DWM theme | `lightmonitor.c` (`settings_open`) | no cubrible | real Win32 window creation not driven windowless |
 
@@ -79,8 +79,10 @@ Counts: 36 rows — probado 27, falla 0, no cubrible 8, pendiente 1.
   (`card_border/control_border/control_hover/control_pressed/good/warn/bad`) and font roles
   (26 display header, 14 body/title/button shared with main-window buttons, 11 small/small-strong, 12 MDL2 icons),
   16px outer card inset / 28px card padding, 8px card radius, 4px control radius, shared
-  32px plain buttons and header 30px Close; rendered in `settings/ready,no-monitor,downloading,
-  up-to-date` to check layout, ellipsis, progress bar and severity colors at 96/144 DPI light/dark.
+  32px plain buttons and header 30px Close (Refresh check right edge shares the Close button
+  right inset; one right-aligned adaptive update button with the progress bar below it);
+  rendered in `settings/ready,no-monitor,downloading,up-to-date` to check layout, ellipsis,
+  progress bar and severity colors at 96/144 DPI light/dark.
 - Verified contract points: reset only on inline Yes; row order Refresh then Settings then Open;
   controls disabled on partial caps/no-response/open-fail; sliders clamp at extremes;
   update never executes without matching SHA-256 sidecar; DEV blocks real network/install;

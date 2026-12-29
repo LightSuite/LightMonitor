@@ -292,10 +292,16 @@ enum {
     UI_CARD_INSET = 28,
     UI_HEADER_Y = 6,
     UI_HEADER_H = 64,
+    UI_BUTTON_RIGHT_INSET = UI_CARD_X + 16,
+    UI_HEADER_BUTTON_W = 96,
+    UI_REFRESH_BUTTON_W = 108,
+    UI_UPDATE_BUTTON_W = 176,
     UI_DEVICE_Y = 78,
     UI_DEVICE_H = 186,
     UI_UPDATE_Y = 274,
     UI_UPDATE_H = 150,
+    UI_UPDATE_BUTTON_Y = 84,
+    UI_UPDATE_PROGRESS_Y = 124,
     UI_ROW_H = 25
 };
 
@@ -2147,8 +2153,7 @@ static void show_main_window(HWND hwnd)
 enum {
     SET_ACT_NONE = 0,
     SET_ACT_REFRESH,
-    SET_ACT_CHECK,
-    SET_ACT_INSTALL,
+    SET_ACT_UPDATE,
     SET_ACT_CLOSE
 };
 
@@ -2197,7 +2202,7 @@ typedef struct {
     int device_severity[4];
     char device_hint[192];
     int device_bad;
-    RECT rc_refresh, rc_check, rc_install, rc_close;
+    RECT rc_refresh, rc_update, rc_close;
 } SETTINGS_UI;
 
 static SETTINGS_UI g_settings;
@@ -2762,6 +2767,12 @@ static INT_PTR settings_handle_update_message(UINT msg, WPARAM wp)
     return 0;
 }
 
+static int settings_has_install_asset(const SETTINGS_UI *s)
+{
+    return s->update_available && s->state != SET_UPD_DONE &&
+           (settings_has_installable(s) || settings_has_portable(s));
+}
+
 static int settings_action_enabled(const SETTINGS_UI *s, int act)
 {
     int busy = s->busy || s->state == SET_UPD_CHECKING || s->state == SET_UPD_DOWNLOADING ||
@@ -2769,15 +2780,10 @@ static int settings_action_enabled(const SETTINGS_UI *s, int act)
     switch (act) {
     case SET_ACT_REFRESH:
         return !busy;
-    case SET_ACT_CHECK:
-        return !busy && s->state != SET_UPD_DONE;
-    case SET_ACT_INSTALL:
+    case SET_ACT_UPDATE:
         if (s->state == SET_UPD_DOWNLOADING || s->state == SET_UPD_VERIFYING)
             return 1;
-        if (busy)
-            return 0;
-        return s->update_available && s->state != SET_UPD_DONE &&
-               (settings_has_installable(s) || settings_has_portable(s));
+        return !busy && s->state != SET_UPD_DONE;
     case SET_ACT_CLOSE:
         return !busy;
     default:
@@ -2785,21 +2791,41 @@ static int settings_action_enabled(const SETTINGS_UI *s, int act)
     }
 }
 
+static const char *settings_update_label(const SETTINGS_UI *s)
+{
+    switch (s->state) {
+    case SET_UPD_CHECKING:
+        return "Checking...";
+    case SET_UPD_DOWNLOADING:
+    case SET_UPD_VERIFYING:
+        return s->cancel_requested ? "Canceling..." : "Cancel download";
+    case SET_UPD_INSTALLING:
+        return "Installing...";
+    case SET_UPD_DONE:
+        return "Update installed";
+    case SET_UPD_ERROR:
+        if (settings_has_install_asset(s))
+            return "Download & install";
+        return "Retry check";
+    default:
+        return settings_has_install_asset(s) ? "Download & install" : "Check for updates";
+    }
+}
+
 static void settings_layout(SETTINGS_UI *s, int w, int h)
 {
-    const int left = S(UI_CARD_X + UI_CARD_INSET);
     const int right = w - S(UI_CARD_X + UI_CARD_INSET);
     const int dev_top = S(UI_DEVICE_Y);
     const int upd_top = S(UI_UPDATE_Y);
-    const int upd_bottom = upd_top + S(UI_UPDATE_H);
-    const int btn_top = upd_bottom - S(16) - S(UI_BUTTON_H);
+    const int btn_right = w - S(UI_BUTTON_RIGHT_INSET);
+    const int btn_top = upd_top + S(UI_UPDATE_BUTTON_Y);
     (void)h;
-    s->rc_refresh = (RECT){ right - S(108), dev_top + S(8), right,
+    s->rc_refresh = (RECT){ btn_right - S(UI_REFRESH_BUTTON_W), dev_top + S(8), btn_right,
                             dev_top + S(8) + S(UI_BUTTON_H) };
-    s->rc_close = (RECT){ w - S(UI_CARD_X + 16) - S(96), S(23),
-                          w - S(UI_CARD_X + 16), S(23) + S(UI_HEADER_BUTTON_H) };
-    s->rc_check = (RECT){ left, btn_top, left + S(152), btn_top + S(UI_BUTTON_H) };
-    s->rc_install = (RECT){ right - S(176), btn_top, right, btn_top + S(UI_BUTTON_H) };
+    s->rc_close = (RECT){ btn_right - S(UI_HEADER_BUTTON_W), S(23),
+                          btn_right, S(23) + S(UI_HEADER_BUTTON_H) };
+    s->rc_update = (RECT){ right - S(UI_UPDATE_BUTTON_W), btn_top, right,
+                           btn_top + S(UI_BUTTON_H) };
 }
 
 static int settings_rect_has(const RECT *r, POINT p)
@@ -2812,10 +2838,8 @@ static int settings_hit(const SETTINGS_UI *s, POINT p)
 {
     if (settings_rect_has(&s->rc_refresh, p))
         return SET_ACT_REFRESH;
-    if (settings_rect_has(&s->rc_install, p))
-        return SET_ACT_INSTALL;
-    if (settings_rect_has(&s->rc_check, p))
-        return SET_ACT_CHECK;
+    if (settings_rect_has(&s->rc_update, p))
+        return SET_ACT_UPDATE;
     if (settings_rect_has(&s->rc_close, p))
         return SET_ACT_CLOSE;
     return SET_ACT_NONE;
@@ -2917,9 +2941,14 @@ static void settings_paint(HDC target, int w, int h, const SETTINGS_UI *s)
     canvas_text_font(&c, g_font_small_ui, s->detail,
                      (RECT){ left, upd_top + S(48), right, upd_top + S(64) },
                      DT_LEFT | DT_END_ELLIPSIS, T.text2);
+    ui_draw_button(&c, tmp.rc_update, settings_update_label(s),
+                   settings_action_enabled(s, SET_ACT_UPDATE),
+                   s->pressed_action == SET_ACT_UPDATE,
+                   s->hover_action == SET_ACT_UPDATE);
     if (s->state == SET_UPD_DOWNLOADING || s->state == SET_UPD_VERIFYING ||
         s->state == SET_UPD_INSTALLING) {
-        int px0 = left, px1 = right, py0 = upd_top + S(72), py1 = py0 + S(6);
+        int px0 = left, px1 = right;
+        int py0 = upd_top + S(UI_UPDATE_PROGRESS_Y), py1 = py0 + S(6);
         int fill_pct = s->state == SET_UPD_DOWNLOADING && s->progress >= 0 ? s->progress
                        : s->state == SET_UPD_DOWNLOADING ? 10
                        : 100;
@@ -2933,22 +2962,6 @@ static void settings_paint(HDC target, int w, int h, const SETTINGS_UI *s)
             if (fx > px0)
                 round_fill(&c, px0, py0, fx, py1, S(3), T.accent);
         }
-    }
-    {
-        const char *check_label = s->state == SET_UPD_CHECKING ? "Checking..."
-                                                               : "Check for updates";
-        const char *install_label = (s->state == SET_UPD_DOWNLOADING ||
-                                     s->state == SET_UPD_VERIFYING) ? "Cancel download"
-                                    : s->state == SET_UPD_INSTALLING ? "Installing..."
-                                                                    : "Download & Install";
-        ui_draw_button(&c, tmp.rc_check, check_label,
-                       settings_action_enabled(s, SET_ACT_CHECK),
-                       s->pressed_action == SET_ACT_CHECK,
-                       s->hover_action == SET_ACT_CHECK);
-        ui_draw_button(&c, tmp.rc_install, install_label,
-                       settings_action_enabled(s, SET_ACT_INSTALL),
-                       s->pressed_action == SET_ACT_INSTALL,
-                       s->hover_action == SET_ACT_INSTALL);
     }
     canvas_end(&c, 0, 0);
 }
@@ -2968,15 +2981,15 @@ static void settings_do_action(HWND hwnd, SETTINGS_UI *s, int action)
         if (hwnd)
             InvalidateRect(hwnd, NULL, FALSE);
         break;
-    case SET_ACT_CHECK:
-        settings_refresh_device_check();
-        settings_start_check(hwnd);
-        break;
-    case SET_ACT_INSTALL:
-        if (s->state == SET_UPD_DOWNLOADING || s->state == SET_UPD_VERIFYING)
+    case SET_ACT_UPDATE:
+        if (s->state == SET_UPD_DOWNLOADING || s->state == SET_UPD_VERIFYING) {
             settings_cancel_download(hwnd);
-        else
+        } else if (settings_has_install_asset(s)) {
             settings_start_install(hwnd);
+        } else {
+            settings_refresh_device_check();
+            settings_start_check(hwnd);
+        }
         break;
     case SET_ACT_CLOSE:
         if (!s->busy) {
@@ -2991,14 +3004,13 @@ static void settings_do_action(HWND hwnd, SETTINGS_UI *s, int action)
 
 static int settings_cycle_focus(SETTINGS_UI *s, int direction)
 {
-    static const int order[4] = { SET_ACT_REFRESH, SET_ACT_CHECK, SET_ACT_INSTALL,
-                                  SET_ACT_CLOSE };
+    static const int order[3] = { SET_ACT_REFRESH, SET_ACT_UPDATE, SET_ACT_CLOSE };
     int idx = 0;
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 3; ++i)
         if (order[i] == s->focus_action)
             idx = i;
-    for (int step = 0; step < 4; ++step) {
-        idx = (idx + direction + 4) % 4;
+    for (int step = 0; step < 3; ++step) {
+        idx = (idx + direction + 3) % 3;
         if (settings_action_enabled(s, order[idx])) {
             s->focus_action = order[idx];
             return 1;

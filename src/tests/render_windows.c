@@ -1240,7 +1240,7 @@ static int check_text_regions(const DIB_DC *d, const char *screen)
         r[n++] = scaled_rect(194, 134, 300, 24); /* device row value */
         r[n++] = scaled_rect(44, 282, 200, 16);  /* Updates label */
         r[n++] = scaled_rect(44, 322, 300, 16);  /* update detail */
-        r[n++] = scaled_rect(44, 376, 152, 32);  /* Check for updates button */
+        r[n++] = scaled_rect(340, 358, 176, 32); /* adaptive update button */
         r[n++] = scaled_rect(432, 23, 96, 30);   /* Close button */
     } else {
         r[n++] = tray_shift_rect(&g_fake_flyout, scaled_rect(56, 15, 244, 20)); /* header */
@@ -2455,9 +2455,8 @@ static void flow_settings_reset(void)
 static int flow_settings_hover(int action)
 {
     RECT *r = action == SET_ACT_REFRESH ? &g_settings.rc_refresh
-              : action == SET_ACT_CHECK ? &g_settings.rc_check
-              : action == SET_ACT_INSTALL ? &g_settings.rc_install
-                                          : &g_settings.rc_close;
+              : action == SET_ACT_UPDATE ? &g_settings.rc_update
+                                         : &g_settings.rc_close;
     POINT p;
     settings_layout(&g_settings, S(560), S(440));
     p.x = (r->left + r->right) / 2;
@@ -2469,9 +2468,8 @@ static int flow_settings_hover(int action)
 static int flow_settings_click(int action)
 {
     RECT *r = action == SET_ACT_REFRESH ? &g_settings.rc_refresh
-              : action == SET_ACT_CHECK ? &g_settings.rc_check
-              : action == SET_ACT_INSTALL ? &g_settings.rc_install
-                                          : &g_settings.rc_close;
+              : action == SET_ACT_UPDATE ? &g_settings.rc_update
+                                         : &g_settings.rc_close;
     POINT p;
     int hovered = flow_settings_hover(action);
     settings_layout(&g_settings, S(560), S(440));
@@ -2526,16 +2524,17 @@ static int flow_settings_updater(const char *outdir, const char *flow)
     b.sha256_file = fx_upd_real_sha;
     update_test_set_backend(&b);
     flow_settings_reset();
-    hovered = flow_settings_click(SET_ACT_CHECK);
+    hovered = flow_settings_click(SET_ACT_UPDATE);
     FSTEP("settings", 3, "Check for updates -> v9.9.9 available with SHA-256 sidecar",
-          hovered == SET_ACT_CHECK && g_settings.state == SET_UPD_AVAILABLE &&
+          hovered == SET_ACT_UPDATE && g_settings.state == SET_UPD_AVAILABLE &&
           g_settings.update_available == 1 &&
           strstr(g_settings.status, "Update available: v9.9.9") != NULL &&
           strstr(g_settings.detail, "SHA-256") != NULL &&
-          settings_action_enabled(&g_settings, SET_ACT_INSTALL) == 1);
-    hovered = flow_settings_click(SET_ACT_INSTALL);
-    FSTEP("settings", 4, "Download & Install: download -> SHA-256 verify -> run setup",
-          hovered == SET_ACT_INSTALL && g_settings.state == SET_UPD_DONE &&
+          settings_action_enabled(&g_settings, SET_ACT_UPDATE) == 1 &&
+          strcmp(settings_update_label(&g_settings), "Download & install") == 0);
+    hovered = flow_settings_click(SET_ACT_UPDATE);
+    FSTEP("settings", 4, "Download & install: download -> SHA-256 verify -> run setup",
+          hovered == SET_ACT_UPDATE && g_settings.state == SET_UPD_DONE &&
           strcmp(g_settings.status, "Update installed.") == 0 &&
           f.setup_calls == 1 && f.portable_calls == 0 && f.downloads == 2);
 
@@ -2543,8 +2542,8 @@ static int flow_settings_updater(const char *outdir, const char *flow)
     f.setup_calls = f.portable_calls = f.downloads = 0;
     f.sidecar_override =
         "0000000000000000000000000000000000000000000000000000000000000000  setup.exe";
-    flow_settings_click(SET_ACT_CHECK);
-    flow_settings_click(SET_ACT_INSTALL);
+    flow_settings_click(SET_ACT_UPDATE);
+    flow_settings_click(SET_ACT_UPDATE);
     FSTEP("settings", 5, "SHA-256 mismatch blocks setup and reports verification error",
           g_settings.state == SET_UPD_ERROR &&
           strstr(g_settings.detail, "SHA-256") != NULL &&
@@ -2554,10 +2553,10 @@ static int flow_settings_updater(const char *outdir, const char *flow)
     flow_settings_reset();
     f.json = kPortableJson;
     f.setup_calls = f.portable_calls = f.downloads = 0;
-    flow_settings_click(SET_ACT_CHECK);
+    flow_settings_click(SET_ACT_UPDATE);
     int portable_available = g_settings.state == SET_UPD_AVAILABLE &&
                              g_settings.release.has_setup == 0;
-    flow_settings_click(SET_ACT_INSTALL);
+    flow_settings_click(SET_ACT_UPDATE);
     FSTEP("settings", 6, "Portable-only release falls back to portable installer",
           portable_available && g_settings.state == SET_UPD_DONE &&
           f.portable_calls == 1 && f.setup_calls == 0);
@@ -2573,9 +2572,9 @@ static int flow_settings_updater(const char *outdir, const char *flow)
     lstrcpynA(g_settings.release.setup_sha_url, "https://example/setup.exe.sha256",
               sizeof(g_settings.release.setup_sha_url));
     InterlockedExchange(&g_update_cancel, 0);
-    hovered = flow_settings_click(SET_ACT_INSTALL);
-    FSTEP("settings", 7, "Download button becomes Cancel and requests cancellation",
-          hovered == SET_ACT_INSTALL && g_settings.cancel_requested == 1 &&
+    hovered = flow_settings_click(SET_ACT_UPDATE);
+    FSTEP("settings", 7, "Single update button becomes Cancel and requests cancellation",
+          hovered == SET_ACT_UPDATE && g_settings.cancel_requested == 1 &&
           InterlockedCompareExchange(&g_update_cancel, 0, 0) == 1 &&
           strcmp(g_settings.status, "Canceling download...") == 0);
     g_settings.busy = 0;
@@ -2583,7 +2582,7 @@ static int flow_settings_updater(const char *outdir, const char *flow)
 
     update_test_set_backend(NULL);
     flow_settings_reset();
-    flow_settings_click(SET_ACT_CHECK);
+    flow_settings_click(SET_ACT_UPDATE);
     FSTEP("settings", 8, "DEV real backend blocks update check without network access",
           updater_dev_mode() == 1 && g_settings.state == SET_UPD_ERROR &&
           (strstr(g_settings.detail, "DEV") != NULL ||
