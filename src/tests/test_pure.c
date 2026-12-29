@@ -692,14 +692,71 @@ static int test_settings_update_flow(void)
 static int test_ui_scale(void)
 {
     int ok = 1;
-    EXPECT(resolve_ui_dpi(96, 1920, 1040, 420, 760) == 96);
-    EXPECT(resolve_ui_dpi(96, 2560, 1400, 420, 760) == 129);
-    EXPECT(resolve_ui_dpi(96, 3840, 2120, 420, 760) == 196);
-    EXPECT(resolve_ui_dpi(144, 3840, 2120, 420, 760) == 196);
-    EXPECT(resolve_ui_dpi(240, 2560, 1400, 420, 760) == 155);
-    EXPECT(resolve_ui_dpi(96, 1366, 728, 420, 760) == 82);
-    EXPECT(resolve_ui_dpi(0, 1920, 1040, 420, 760) == 96);
-    EXPECT(resolve_ui_dpi(120, 0, 0, 420, 760) == 120);
+    EXPECT(resolve_ui_dpi(96, 1920, 1040, UI_MAIN_W, UI_MAIN_H) == 96);
+    EXPECT(resolve_ui_dpi(96, 2560, 1400, UI_MAIN_W, UI_MAIN_H) == 129);
+    EXPECT(resolve_ui_dpi(96, 3840, 2120, UI_MAIN_W, UI_MAIN_H) == 196);
+    EXPECT(resolve_ui_dpi(144, 3840, 2120, UI_MAIN_W, UI_MAIN_H) == 196);
+    EXPECT(resolve_ui_dpi(240, 2560, 1400, UI_MAIN_W, UI_MAIN_H) == 142);
+    EXPECT(resolve_ui_dpi(96, 1366, 728, UI_MAIN_W, UI_MAIN_H) == 75);
+    EXPECT(resolve_ui_dpi(0, 1920, 1040, UI_MAIN_W, UI_MAIN_H) == 96);
+    EXPECT(resolve_ui_dpi(120, 0, 0, UI_MAIN_W, UI_MAIN_H) == 120);
+    {
+        /* Settings outer rect = logical client 560x450 scaled by effective DPI
+         * plus frame metrics computed at that same effective DPI. */
+        const DWORD style = LM_SETTINGS_WINDOW_STYLE;
+        static const int dpis[] = { 96, 120, 144, 192 };
+        static const int cws[] = { 560, 700, 840, 1120 };
+        static const int chs[] = { 476, 595, 714, 952 };
+        EXPECT((LM_MAIN_WINDOW_STYLE & WS_THICKFRAME) == 0);
+        EXPECT((LM_SETTINGS_WINDOW_STYLE & WS_THICKFRAME) == 0);
+        EXPECT((LM_MAIN_WINDOW_STYLE & WS_CAPTION) == WS_CAPTION);
+        for (int i = 0; i < 4; ++i) {
+            RECT outer = window_rect_for_client_logical(UI_SETTINGS_W, UI_SETTINGS_H,
+                                                         dpis[i], style);
+            RECT main_outer = window_rect_for_client_logical(UI_SETTINGS_W, UI_SETTINGS_H,
+                                                             dpis[i], LM_MAIN_WINDOW_STYLE);
+            RECT expected = { 0, 0, cws[i], chs[i] };
+            adjust_window_rect_for_dpi(&expected, style, dpis[i]);
+            EXPECT(EqualRect(&outer, &expected));
+            EXPECT(EqualRect(&outer, &main_outer)); /* same native caption/frame metrics */
+            EXPECT(outer.right - outer.left >= cws[i]);
+            EXPECT(outer.bottom - outer.top >= chs[i]);
+            EXPECT(MulDiv(UI_SETTINGS_W, dpis[i], 96) == cws[i]);
+            EXPECT(MulDiv(UI_SETTINGS_H, dpis[i], 96) == chs[i]);
+        }
+    }
+    return ok;
+}
+
+static int fake_has_fluent(const char *face)
+{
+    return strcmp(face, "Segoe Fluent Icons") == 0;
+}
+
+static int fake_has_mdl2(const char *face)
+{
+    return strcmp(face, "Segoe MDL2 Assets") == 0;
+}
+
+static int fake_has_none(const char *face)
+{
+    (void)face;
+    return 0;
+}
+
+static int test_ui_icons(void)
+{
+    int ok = 1;
+    EXPECT(strcmp(resolve_icon_face(fake_has_fluent), "Segoe Fluent Icons") == 0);
+    EXPECT(strcmp(resolve_icon_face(fake_has_mdl2), "Segoe MDL2 Assets") == 0);
+    EXPECT(strcmp(resolve_icon_face(fake_has_none), "Segoe UI") == 0);
+    EXPECT(strcmp(resolve_icon_face(NULL), "Segoe UI") == 0);
+    load_theme_mode(0);
+    EXPECT(T.thumb_edge == RGB(204, 204, 204));
+    EXPECT(T.accent_hover != 0);
+    load_theme_mode(1);
+    EXPECT(T.thumb_edge == T.border);
+    EXPECT(T.accent_hover != 0);
     return ok;
 }
 
@@ -723,6 +780,7 @@ int main(void)
         { "settings_readiness", test_settings_readiness },
         { "settings_update", test_settings_update_flow },
         { "ui_scale",       test_ui_scale },
+        { "ui_icons",       test_ui_icons },
     };
     int failed = 0;
     const int n = (int)(sizeof(tests) / sizeof(tests[0]));

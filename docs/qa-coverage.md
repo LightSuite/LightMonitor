@@ -2,17 +2,17 @@
 
 Source of truth: `src\lightmonitor.c`, `src\updater.c`, `src\lightmonitor-cli.c`, `src\setup\setup.cpp`,
 `src\tests\test_pure.c`, `src\tests\render_windows.c`.
-Harnesses: `build\test_render.exe --flows build\qa\flows` (9 flows / 80 steps, default variant
+Harnesses: `build\test_render.exe --flows build\qa\flows` (9 flows / 81 steps, default variant
 `light-96`, 80 PNG) and `--render build\qa\renders` (64 PNG full matrix: 6 main + 6 tray +
 4 settings cases x light/dark x 96/144; default lean light-96 = 16 PNG). Pure tests:
-`build\LightMonitor-tests.exe` -> `TESTS_OK passed=12` (DEV identity/fail-closed/fake backend/
-DEV gates/caps_parse/updater parse+verify+DEV wall/settings device check/update state machine/ui_scale).
+`build\LightMonitor-tests.exe` -> `TESTS_OK passed=13` (DEV identity/fail-closed/fake backend/
+DEV gates/caps_parse/updater parse+verify+DEV wall/settings device check/update state machine/ui_scale/ui_icons).
 Status: **probado** = driven by a flow step (real `wnd_proc`/`settings_wnd_proc`/`track_proc`/
 `tray_flyout_dispatch` + DEV fake backend) or pure test; **falla** = known defect;
 **no cubrible** = windowless cannot drive it (native dropdown, MessageBox, real tray icon/menu,
 window placement, LightLink, real DDC/CI/Magnification/WinHTTP/UAC); **pendiente** = drivable / not yet covered.
 
-Counts: 36 rows — probado 27, falla 0, no cubrible 8, pendiente 1.
+Counts: 38 rows — probado 28, falla 0, no cubrible 9, pendiente 1.
 
 ## Main window (class `LightMonitorWindow[-DEV]`)
 
@@ -41,8 +41,8 @@ Counts: 36 rows — probado 27, falla 0, no cubrible 8, pendiente 1.
 |---|---|---|---|
 | Device readiness summary + rows: monitors detected, DDC/CI VCP 0x10 probe, software color layer, standard-user permissions; repair hint | `lightmonitor.c` (`settings_refresh_device_check`, `settings_paint`) | probado | `settings-updater 01-02`, renders `settings/ready,no-monitor`; real DDC/CI hardware no cubrible |
 | Refresh check button (`SET_ACT_REFRESH`) re-probes readiness | `lightmonitor.c` (`settings_do_action`) | probado | `settings-updater 02` (fake VCP failure -> bad + hint, recovery) |
-| Single adaptive update button (`SET_ACT_UPDATE`): Check for updates (`SET_UPD_IDLE/UP_TO_DATE/CHECKING/ERROR`) -> Download & install (`SET_UPD_AVAILABLE`) -> Cancel download (`SET_UPD_DOWNLOADING/VERIFYING`) -> Installing... -> Update installed; GitHub release parse, version compare, error/DEV wall | `lightmonitor.c` (`settings_start_check`, `settings_update_label`, `settings_do_action`), `updater.c` | probado | `settings-updater 03,04,07,08`, renders `settings/ready,up-to-date,no-monitor,downloading`; unit tests `updater_parse`, `settings_update`; real WinHTTP/GitHub no cubrible |
-| Download/install flow (`SET_ACT_UPDATE`): download progress bar below the button (track/accent, 6px, radius 3, full card width), SHA-256 sidecar verify (BCrypt), setup elevated unattended or portable fallback, mismatch cleanup, cancel | `lightmonitor.c` (`settings_start_install`, `settings_install_fetch`), `updater.c` | probado | `settings-updater 04-07`, render `settings/downloading`; pure tests `updater_verify`, `settings_update`; real UAC/setup/portable helper no cubrible (covered by local delivery/acceptance) |
+| Single adaptive update button (`SET_ACT_UPDATE`): Check for updates (`SET_UPD_IDLE/UP_TO_DATE/CHECKING/ERROR`) -> Download & install (`SET_UPD_AVAILABLE`) -> Cancel download (`SET_UPD_DOWNLOADING/VERIFYING`) -> Installing... -> Update installed; GitHub release parse, version compare, error/DEV wall | `lightmonitor.c` (`settings_start_check`, `settings_update_label`, `settings_do_action`), `updater.c` | probado | `settings-updater 03,04,07,08,09`, renders `settings/ready,up-to-date,no-monitor,downloading`; unit tests `updater_parse`, `settings_update`; real WinHTTP/GitHub no cubrible |
+| Download/install flow (`SET_ACT_UPDATE`): download progress bar in Updates card body below status/detail (track/accent, 6px, radius 3, card content insets), SHA-256 sidecar verify (BCrypt), setup elevated unattended or portable fallback, mismatch cleanup, cancel | `lightmonitor.c` (`settings_start_install`, `settings_install_fetch`), `updater.c` | probado | `settings-updater 04-07`, render `settings/downloading`; pure tests `updater_verify`, `settings_update`; real UAC/setup/portable helper no cubrible (covered by local delivery/acceptance) |
 | Keyboard hover/focus/Tab/Enter/Esc close blocked while busy | `lightmonitor.c` (`settings_wnd_proc`) | no cubrible | real window message loop; hit-testing hover/click driven via `settings-updater` |
 | Native real `LightMonitorSettings` window creation/centering/DWM theme | `lightmonitor.c` (`settings_open`) | no cubrible | real Win32 window creation not driven windowless |
 
@@ -71,7 +71,9 @@ Counts: 36 rows — probado 27, falla 0, no cubrible 8, pendiente 1.
 | CLI `list` / `features` / `caps` / `help` / `<feature> [value]` / `get\|set <code>` (`--dev` fake backend) | `lightmonitor-cli.c`, `lightmonitor.c` fake backend | pendiente | not exercised by flows; only `caps_parse` pure test; real DDC writes no cubrible |
 | Installer/uninstaller UI (`LightMonitor.Setup`: checkboxes, Install/Update, Uninstall + remove-data, Finish/Close, SYSTEM CHECK) | `setup\setup.cpp` | no cubrible | not rendered by harness; HWND click-through + UAC |
 | Installer hardening: app manifest asInvoker + PerMonitorV2, full static runtime + import guard, all-users shortcuts + legacy cleanup, unattended self-elevation, registry InstallLocation, unattended launch | `src\app.manifest`, `resources\lightmonitor.rc`, `scripts\build-incremental.ps1`, `setup\setup.cpp` | no cubrible | verified by build guard + local delivery/acceptance script; unattended install not in windowless harness |
-| DEV identity / fail-closed / fake dxva2 / DEV gates (Run untouched, fake driver, no Magnification/LightLink/network) | `lightmonitor.c` DEV section, `src\tests\test_pure.c` | probado | `TESTS_OK passed=12` |
+| DEV identity / fail-closed / fake dxva2 / DEV gates (Run untouched, fake driver, no Magnification/LightLink/network) | `lightmonitor.c` DEV section, `src\tests\test_pure.c` | probado | `TESTS_OK passed=13` |
+| Fatal startup errors use native TaskDialogIndirect (comctl32 v6 manifest dependency) with MessageBoxW fallback | `lightmonitor.c` (`ui_show_error`), `src\app.manifest`, `src\setup\setup.manifest` | no cubrible | real modal dialog not driven windowless; manifest dependency verified by inspection |
+| Icon font resolves Segoe Fluent Icons -> Segoe MDL2 Assets -> Segoe UI Symbol -> Segoe UI; glyph constants shared by main/settings/tray | `lightmonitor.c` (`resolve_icon_face`, `create_app_fonts`, glyph defines) | probado | pure test `ui_icons`; main light-96 renders |
 
 ## UX review notes (2026-12-28)
 
@@ -87,7 +89,49 @@ Counts: 36 rows — probado 27, falla 0, no cubrible 8, pendiente 1.
   controls disabled on partial caps/no-response/open-fail; sliders clamp at extremes;
   update never executes without matching SHA-256 sidecar; DEV blocks real network/install;
   app runs asInvoker/unelevated (no UAC during normal use/update; installer elevates once).
-- Pending / not covered windowless: native combo dropdowns, MessageBox, real tray icon/context
-  menu, window chrome/placement/OS input, LightLink bus, real DDC/CI hardware, real Magnification,
-  real WinHTTP/GitHub download, real UAC/setup/portable helper execution, CLI commands,
-  installer UI, optional flow variants (`--flows ... all`).
+- 2026-12-29 ruleset audit (v1.4.4): both manifests declare Common Controls 6.0; fatal startup
+  errors call `TaskDialogIndirect` (MessageBoxW fallback); icon faces prefer Segoe Fluent Icons
+  with MDL2 fallback; combo chevron and startup checkmark use Fluent glyphs instead of custom
+  GDI strokes; paint uses `T.thumb_edge`/`T.accent_hover` theme tokens (no raw RGB in paint);
+  main/settings window size + card rects + tray flyout metrics live in shared enums used by
+  paint/layout/sizing; Settings/Refresh check/Update/Settings button show accent keyboard focus;
+  main status static uses `SS_ENDELLIPSIS`. Settings cards now share `UI_CARD_PAD_Y=12`,
+  `UI_CARD_GAP=12`, `UI_TITLE_ROW_H=32`, `UI_TITLE_GAP=8`, `UI_LINE_GAP=4`, `UI_BODY_LINE_H=22`,
+  `UI_SMALL_LINE_H=16`, `UI_ROW_H=24`, `UI_PROGRESS_GAP=8`, `UI_PROGRESS_H=6`, with derived
+  `UI_HEADER_CARD_H=76`, `UI_DEVICE_CARD_H=206`, `UI_UPDATE_CARD_H=106`,
+  `UI_UPDATE_CARD_PROGRESS_H=120`, `UI_SETTINGS_H=450`; the adaptive update button sits in the
+  Updates title row top-right sharing `UI_BUTTON_RIGHT_INSET` (`UI_BUTTON_PAD_X` measured min
+  width) and the exact same rect across all states; render settings light-96 4/0, dark-96 flow
+  9/0, flow settings-updater 9/0; main light-96 6/0; pure tests passed=13.
+- 2026-12-29 main-window rhythm + Settings sizing (v1.4.4): `main_compute_layout` derives the
+  three main cards from shared `UI_CARD_PAD_Y=12`, `UI_CARD_GAP=12`, `UI_TITLE_ROW_H=32`,
+  `UI_TITLE_GAP=8`, `UI_LINE_GAP=4` plus `UI_MAIN_*` (`FIELD_H=26`, `LABEL_H=20`,
+  `LABEL_CONTROL_GAP=2`, `TRACK_H=22`, `SLIDER_GAP=4`, `GROUP_GAP=8`) with derived
+  `UI_MAIN_HW_CARD_H=402`, `UI_MAIN_SW_CARD_H=300`, `UI_MAIN_FOOTER_CARD_H=78`,
+  `UI_MAIN_H=828`; Settings/Reset are 32px title-row buttons anchored to the card right inset
+  (`UI_BUTTON_CARD_INSET=16`) and all main owner-drawn buttons share `ui_draw_button`;
+  render main light-96 6/0, flow main-hw 10/0; Settings/main outer rect now computed with
+  effective `g_dpi` for both client scaling and `AdjustWindowRectExForDpi` (Settings logical
+  client 560x450; pure `ui_scale` checks 96/120/144/192 DPI outer/client consistency).
+- 2026-12-29 caption/title-bar parity: main window style dropped `WS_THICKFRAME` so both
+  main (`LM_MAIN_WINDOW_STYLE`) and Settings (`LM_SETTINGS_WINDOW_STYLE`) use native compact
+  fixed-frame caption metrics; verified installed at 96 DPI: both nc top=26px, frame=6x29px
+  (main outer 426x857/client 420x828, Settings outer 566x479/client 560x450), pure `ui_scale`
+  asserts identical main/Settings outer rect at 96/120/144/192 DPI.
+- 2026-12-29 Settings visual polish: Settings cards use 16 px window margins on all sides
+  (`UI_SETTINGS_PAD=16`, `UI_HEADER_Y=16`), 12 px inter-card gap (`UI_CARD_GAP`), 16 px inner
+  padding on every card (`UI_SETTINGS_CARD_PAD_Y=16`, `UI_CARD_INSET=16`, shared content x=32),
+  "Settings" title at 20 px (`g_font_header`, Segoe UI Variable Display semibold), all action
+  buttons same width (`settings_button_width()` fitting all labels with `UI_BUTTON_PAD_X=16`,
+  min 120) and height 32, right-aligned to card content right edge (`UI_BUTTON_RIGHT_INSET=32`);
+  section buttons vertically centered on title rows; readiness rows share layout rects
+  (`SETTINGS_UI.rc_rows[4]`, height 24) so check glyph/label/value share one axis; derived
+  `UI_HEADER_CARD_H=78`, `UI_DEVICE_CARD_H=214`, `UI_UPDATE_CARD_H=114`,
+  `UI_UPDATE_CARD_PROGRESS_H=128`, `UI_SETTINGS_W=560`, `UI_SETTINGS_H=476`. Settings frame is
+  native standard (`LM_SETTINGS_WINDOW_STYLE`: WS_CAPTION|WS_SYSMENU, no WS_EX_TOOLWINDOW, no
+  custom cross/caption). Renders before/after in `build\qa\before` / `build\qa\after`; flow
+  settings-updater light/dark-96 9/0; pure tests passed=13.
+- Pending / not covered windowless: native combo dropdowns, TaskDialog/MessageBox dialogs, real
+  tray icon/context menu, window chrome/placement/OS input, LightLink bus, real DDC/CI hardware,
+  real Magnification, real WinHTTP/GitHub download, real UAC/setup/portable helper execution, CLI
+  commands, installer UI, optional flow variants (`--flows ... all`).

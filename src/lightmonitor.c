@@ -29,6 +29,20 @@
 #define DESC_LEN 128
 #define APP_ICON_ID 1
 
+/* Both windows use the native compact fixed-frame caption (no WS_THICKFRAME) so
+ * title-bar height and caption button metrics match at every DPI. */
+#define LM_WINDOW_STYLE_COMMON (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU)
+#define LM_MAIN_WINDOW_STYLE (LM_WINDOW_STYLE_COMMON | WS_MINIMIZEBOX | WS_CLIPCHILDREN)
+#define LM_SETTINGS_WINDOW_STYLE LM_WINDOW_STYLE_COMMON
+
+/* Segoe Fluent Icons glyphs (identical code points in Segoe MDL2 Assets). */
+#define GLYPH_MONITOR      L"\uE7F4"
+#define GLYPH_REFRESH      L"\uE72C"
+#define GLYPH_OPEN         L"\uE8A7"
+#define GLYPH_CHEVRON_DOWN L"\uE70D"
+#define GLYPH_CHECK_MARK   L"\uE73E"
+#define GLYPH_WARNING      L"\uE7BA"
+
 typedef struct {
     HANDLE handle;
     WCHAR  desc[DESC_LEN];
@@ -110,6 +124,8 @@ static const SLIDER sliders[] = {
     { ID_BLUE,     0x1A, "Blue gain"  },
 };
 #define SLIDER_COUNT ((int)(sizeof(sliders) / sizeof(sliders[0])))
+
+enum { SW_TEMP, SW_BRIGHT, SW_HUE, SW_CONTRAST, SW_SAT, SW_COUNT };
 
 static const struct { const char *name; DWORD value; } presets[] = {
     { "6500 K", 5 }, { "7500 K", 6 }, { "9300 K", 8 }, { "User 1", 11 },
@@ -285,29 +301,92 @@ typedef struct {
     /* LightAPO-aligned semantic tokens shared by Settings/update/diagnostics. */
     COLORREF card_border, control_border, control_hover, control_pressed;
     COLORREF good, warn, bad;
+    /* Paint-derived tokens (no raw RGB() in paint code). */
+    COLORREF thumb_edge, accent_hover;
 } THEME;
 
 /* Shared layout metrics (logical 96-DPI px), aligned with LightAPO pages. */
 enum {
-    UI_CARD_X = 16,
+    /* Settings window polish: 16 px window margins/card padding, 12 px card gap. */
+    UI_SETTINGS_PAD = 16,
+    UI_CARD_X = UI_SETTINGS_PAD,
     UI_CARD_RADIUS = 8,
     UI_CONTROL_RADIUS = 4,
     UI_BUTTON_H = 32,
-    UI_HEADER_BUTTON_H = 30,
-    UI_CARD_INSET = 28,
-    UI_HEADER_Y = 6,
-    UI_HEADER_H = 64,
-    UI_BUTTON_RIGHT_INSET = UI_CARD_X + 16,
-    UI_HEADER_BUTTON_W = 96,
-    UI_REFRESH_BUTTON_W = 108,
-    UI_UPDATE_BUTTON_W = 176,
-    UI_DEVICE_Y = 78,
-    UI_DEVICE_H = 186,
-    UI_UPDATE_Y = 274,
-    UI_UPDATE_H = 150,
-    UI_UPDATE_BUTTON_Y = 84,
-    UI_UPDATE_PROGRESS_Y = 124,
-    UI_ROW_H = 25
+    UI_CARD_INSET = UI_SETTINGS_PAD,
+    /* Card rhythm: main uses UI_CARD_PAD_Y=12, Settings uses UI_SETTINGS_CARD_PAD_Y=16. */
+    UI_CARD_PAD_Y = 12,
+    UI_SETTINGS_CARD_PAD_Y = UI_SETTINGS_PAD,
+    UI_CARD_GAP = 12,
+    UI_TITLE_ROW_H = 32,
+    UI_TITLE_GAP = 8,
+    UI_LINE_GAP = 4,
+    UI_HEADER_Y = UI_SETTINGS_PAD,
+    UI_HEADER_TITLE_H = 28,
+    UI_HEADER_SUB_H = 16,
+    UI_HEADER_TEXT_GAP = 2,
+    UI_BODY_LINE_H = 22,
+    UI_SMALL_LINE_H = 16,
+    UI_ROW_H = 24,
+    UI_PROGRESS_GAP = 8,
+    UI_PROGRESS_H = 6,
+    UI_BUTTON_CARD_INSET = 16,
+    UI_BUTTON_RIGHT_INSET = UI_CARD_X + UI_BUTTON_CARD_INSET,
+    UI_BUTTON_PAD_X = 16,
+    UI_TITLE_BUTTON_GAP = 8,
+    UI_SETTINGS_BUTTON_MIN_W = 120,
+    UI_HEADER_CONTENT_H = UI_HEADER_TITLE_H + UI_HEADER_TEXT_GAP + UI_HEADER_SUB_H,
+    UI_HEADER_CARD_H = UI_SETTINGS_CARD_PAD_Y * 2 + UI_HEADER_CONTENT_H,
+    UI_DEVICE_CARD_H = UI_SETTINGS_CARD_PAD_Y * 2 + UI_TITLE_ROW_H + UI_TITLE_GAP +
+                       UI_BODY_LINE_H + UI_LINE_GAP + 4 * UI_ROW_H + UI_LINE_GAP +
+                       UI_SMALL_LINE_H,
+    UI_UPDATE_CARD_H = UI_SETTINGS_CARD_PAD_Y * 2 + UI_TITLE_ROW_H + UI_TITLE_GAP +
+                       UI_BODY_LINE_H + UI_LINE_GAP + UI_SMALL_LINE_H,
+    UI_UPDATE_CARD_PROGRESS_H = UI_UPDATE_CARD_H + UI_PROGRESS_GAP + UI_PROGRESS_H,
+    UI_SETTINGS_W = 560,
+    UI_SETTINGS_H = UI_HEADER_Y + UI_HEADER_CARD_H + UI_CARD_GAP + UI_DEVICE_CARD_H +
+                    UI_CARD_GAP + UI_UPDATE_CARD_PROGRESS_H + UI_SETTINGS_PAD,
+    /* Main-window rhythm shares card padding/gap/title-row tokens with Settings. */
+    UI_MAIN_CARD_X = 12,
+    UI_MAIN_CARD_INSET_X = 16,
+    UI_MAIN_W = 420,
+    UI_MAIN_FIELD_H = 26,
+    UI_MAIN_LABEL_W = 130,
+    UI_MAIN_CONTROL_OFFSET_X = 144,
+    UI_MAIN_VALUE_W = 50,
+    UI_MAIN_TRACK_INSET_X = 12,
+    UI_MAIN_LABEL_H = 20,
+    UI_MAIN_LABEL_CONTROL_GAP = 2,
+    UI_MAIN_TRACK_H = 22,
+    UI_MAIN_SLIDER_GAP = 4,
+    UI_MAIN_SLIDER_ROW_H = UI_MAIN_LABEL_H + UI_MAIN_LABEL_CONTROL_GAP + UI_MAIN_TRACK_H,
+    UI_MAIN_SLIDERS_H = SLIDER_COUNT * UI_MAIN_SLIDER_ROW_H +
+                        (SLIDER_COUNT - 1) * UI_MAIN_SLIDER_GAP,
+    UI_MAIN_SW_SLIDERS_H = SW_COUNT * UI_MAIN_SLIDER_ROW_H +
+                           (SW_COUNT - 1) * UI_MAIN_SLIDER_GAP,
+    UI_MAIN_GROUP_GAP = 8,
+    UI_MAIN_STATUS_H = 18,
+    UI_MAIN_HW_CARD_H = UI_CARD_PAD_Y * 2 + UI_TITLE_ROW_H + UI_TITLE_GAP + UI_MAIN_FIELD_H +
+                        UI_MAIN_GROUP_GAP + UI_MAIN_SLIDERS_H + UI_MAIN_GROUP_GAP +
+                        UI_MAIN_FIELD_H + UI_MAIN_GROUP_GAP + UI_MAIN_FIELD_H,
+    UI_MAIN_SW_CARD_H = UI_CARD_PAD_Y * 2 + UI_TITLE_ROW_H + UI_TITLE_GAP +
+                        UI_MAIN_SW_SLIDERS_H,
+    UI_MAIN_FOOTER_CARD_H = UI_CARD_PAD_Y * 2 + UI_BUTTON_H + UI_LINE_GAP + UI_MAIN_STATUS_H,
+    UI_MAIN_H = UI_CARD_GAP + UI_MAIN_HW_CARD_H + UI_CARD_GAP + UI_MAIN_SW_CARD_H +
+                UI_CARD_GAP + UI_MAIN_FOOTER_CARD_H + UI_CARD_GAP,
+    UI_MAIN_COMBO_DROPDOWN_H = 220,
+    UI_MAIN_COMBO_ITEM_H = 32,
+    UI_MAIN_THUMB_LEN = 20,
+    UI_MAIN_SETTINGS_BUTTON_W = 88,
+    UI_MAIN_RESET_BUTTON_W = 66,
+    UI_MAIN_REFRESH_BUTTON_W = 120,
+    UI_MAIN_STARTUP_W = 244,
+    /* Tray flyout metrics shared by tray_flyout_layout and tray_flyout_paint. */
+    TRAY_W = 324,
+    TRAY_PAD = 14,
+    TRAY_CPAD = 12,
+    TRAY_TILE = 32,
+    TRAY_ROW_H = 38
 };
 
 static THEME   T;
@@ -323,8 +402,23 @@ static int startup_is_enabled(void);
 static void settings_open(HWND owner);
 static void sync_ui_scale(HWND anchor, int monitor_dpi, const RECT *suggested, int recenter);
 static COLORREF mix_color(COLORREF a, COLORREF b, double t);
+static int ui_button_width(HFONT font, const char *label, int min_logical_w);
 
 static int S(int v) { return MulDiv(v, g_dpi, 96); }
+
+/* Main-window geometry computed once from shared card rhythm tokens; paint,
+ * native-control placement and harness assertions all read this layout. */
+typedef struct {
+    RECT card_hw, card_sw, card_footer;
+    RECT head_hw, btn_settings;
+    RECT lbl_mon, combo_mon;
+    RECT hw_label[SLIDER_COUNT], hw_value[SLIDER_COUNT], hw_track[SLIDER_COUNT];
+    RECT lbl_preset, combo_preset;
+    RECT lbl_input, combo_input;
+    RECT head_sw, btn_sw_reset;
+    RECT sw_label[SW_COUNT], sw_value[SW_COUNT], sw_track[SW_COUNT];
+    RECT btn_startup, btn_refresh, status;
+} MAIN_LAYOUT;
 
 /* Resolution-aware UI scale: 1080p work area (1040 px) is the 96 DPI design
  * baseline; grow with screen resolution above Windows scaling, then clamp so
@@ -384,14 +478,14 @@ static void load_theme_mode(int force_dark)
                     RGB(196,196,196), RGB(96,205,255), RGB(0,0,0), RGB(55,55,55),
                     RGB(62,62,62), RGB(50,50,50), RGB(110,110,110), RGB(69,69,69),
                     RGB(29,29,29), RGB(72,72,72), RGB(61,61,61), RGB(50,50,50),
-                    RGB(108,203,95), RGB(252,225,0), RGB(255,153,164) };
+                    RGB(108,203,95), RGB(252,225,0), RGB(255,153,164), 0, 0 };
         T = d;
     } else {
         THEME l = { RGB(243,243,243), RGB(251,251,251), RGB(229,229,229), RGB(26,26,26),
                     RGB(96,96,96), RGB(0,95,184), RGB(255,255,255), RGB(255,255,255),
                     RGB(246,246,246), RGB(240,240,240), RGB(150,150,150), RGB(255,255,255),
                     RGB(229,229,229), RGB(210,210,210), RGB(246,246,246), RGB(240,240,240),
-                    RGB(15,123,15), RGB(157,93,0), RGB(196,43,28) };
+                    RGB(15,123,15), RGB(157,93,0), RGB(196,43,28), 0, 0 };
         T = l;
     }
 
@@ -409,6 +503,8 @@ static void load_theme_mode(int force_dark)
     T.good = mix_color(T.good, T.accent, 0.20);
     T.warn = mix_color(T.warn, T.accent, 0.20);
     T.bad = mix_color(T.bad, T.accent, 0.20);
+    T.thumb_edge = g_dark ? T.border : RGB(204, 204, 204);
+    T.accent_hover = mix_color(T.accent, RGB(255, 255, 255), 0.14);
 
     if (g_bg_brush) DeleteObject(g_bg_brush);
     if (g_card_brush) DeleteObject(g_card_brush);
@@ -465,8 +561,41 @@ static HFONT make_font(int px, const char *face)
     return make_font_weight(px, FW_NORMAL, face);
 }
 
-/* Centralized typography roles: 26 display header, 14 body/title/button,
- * 11 small/small-strong and 12/16 MDL2 icons. */
+/* Icon face resolution: Windows 11 Segoe Fluent Icons, Windows 10 Segoe MDL2
+ * Assets, then the setup UI's symbol fallbacks. Pure seam (probe injected). */
+static const char *resolve_icon_face(int (*available)(const char *face))
+{
+    static const char *const kIconFaces[] = {
+        "Segoe Fluent Icons", "Segoe MDL2 Assets", "Segoe UI Symbol"
+    };
+    size_t i;
+    for (i = 0; i < sizeof(kIconFaces) / sizeof(kIconFaces[0]); i++)
+        if (available && available(kIconFaces[i]))
+            return kIconFaces[i];
+    return "Segoe UI";
+}
+
+static int font_face_available(const char *face)
+{
+    HFONT f = CreateFontA(-12, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                          OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                          DEFAULT_PITCH, face);
+    char actual[LF_FACESIZE] = "";
+    HDC dc;
+    HGDIOBJ old;
+    if (!f)
+        return 0;
+    dc = GetDC(NULL);
+    old = SelectObject(dc, f);
+    GetTextFaceA(dc, LF_FACESIZE, actual);
+    SelectObject(dc, old);
+    ReleaseDC(NULL, dc);
+    DeleteObject(f);
+    return lstrcmpiA(actual, face) == 0;
+}
+
+/* Centralized typography roles: 20 display header, 14 body/title/button,
+ * 12 small and 11 small/small-strong plus 16/12 icon roles. */
 static void destroy_app_fonts(void)
 {
     HFONT *all[] = { &g_font, &g_font_strong, &g_font_small, &g_font_icon, &g_font_icon_small,
@@ -482,13 +611,14 @@ static void destroy_app_fonts(void)
 
 static void create_app_fonts(void)
 {
+    const char *icon_face = resolve_icon_face(font_face_available);
     destroy_app_fonts();
     g_font = make_font(14, "Segoe UI Variable Text");
     g_font_strong = make_font_weight(14, FW_SEMIBOLD, "Segoe UI Variable Text");
     g_font_small = make_font(12, "Segoe UI Variable Small");
-    g_font_icon = make_font_weight(16, FW_NORMAL, "Segoe MDL2 Assets");
-    g_font_icon_small = make_font_weight(12, FW_NORMAL, "Segoe MDL2 Assets");
-    g_font_header = make_font_weight(26, FW_SEMIBOLD, "Segoe UI Variable Display");
+    g_font_icon = make_font_weight(16, FW_NORMAL, icon_face);
+    g_font_icon_small = make_font_weight(12, FW_NORMAL, icon_face);
+    g_font_header = make_font_weight(20, FW_SEMIBOLD, "Segoe UI Variable Display");
     g_font_small_ui = make_font_weight(11, FW_NORMAL, "Segoe UI Variable Small");
     g_font_small_strong = make_font_weight(11, FW_SEMIBOLD, "Segoe UI Variable Small");
 }
@@ -627,12 +757,14 @@ static void canvas_text_font(CANVAS *c, HFONT font, const char *s, RECT rc, UINT
 /* Shared plain-button and card primitives used by Settings and the main
  * Settings button: LightAPO radii, control colors and the canonical app
  * button font (g_font, same as every main-window button). */
-static void ui_draw_button(CANVAS *c, RECT r, const char *label, int enabled, int pressed, int hot)
+static void ui_draw_button(CANVAS *c, RECT r, const char *label, int enabled, int pressed, int hot,
+                           int focused)
 {
     COLORREF fill = !enabled ? T.control
                              : (pressed && hot ? T.control_pressed
                                                : hot ? T.control_hover : T.control);
-    boxed(c, r.left, r.top, r.right, r.bottom, S(UI_CONTROL_RADIUS), fill, T.control_border);
+    COLORREF edge = focused ? T.accent : T.control_border;
+    boxed(c, r.left, r.top, r.right, r.bottom, S(UI_CONTROL_RADIUS), fill, edge);
     canvas_text_font(c, g_font, label, r, DT_CENTER, enabled ? T.text : T.text2);
 }
 
@@ -703,7 +835,7 @@ static void paint_trackbar(HDC target, int ox, int oy, int w, int h, RECT th, RE
         round_fill(&c, ch.left, y - S(2), x, y + S(2), S(2), accent);
         int o = S(10);
         int in = pressed ? S(4) : (hot ? S(7) : S(6));
-        COLORREF edge = focused ? T.text : (g_dark ? T.border : RGB(204,204,204));
+        COLORREF edge = focused ? T.text : T.thumb_edge;
         boxed(&c, x - o, y - o, x + o, y + o, o, T.thumb, edge);
         round_fill(&c, x - in, y - in, x + in, y + in, in, accent);
         canvas_end(&c, ox, oy);
@@ -785,14 +917,8 @@ static void paint_combo_box(HDC target, int ox, int oy, int w, int h, const char
         RECT tr = { S(11), 0, w - S(30), h };
         canvas_text(&c, text, tr, DT_LEFT | DT_END_ELLIPSIS,
                     enabled ? T.text : T.text2);
-        HPEN pen = CreatePen(PS_SOLID, S(1), T.text2);
-        HGDIOBJ old = SelectObject(c.dc, pen);
-        int x = w - S(16), y = h / 2 - S(2);
-        MoveToEx(c.dc, x - S(4), y, NULL);
-        LineTo(c.dc, x, y + S(4));
-        LineTo(c.dc, x + S(5), y - S(1));
-        SelectObject(c.dc, old);
-        DeleteObject(pen);
+        canvas_text_w(&c, g_font_icon_small, GLYPH_CHEVRON_DOWN,
+                      (RECT){ w - S(28), 0, w - S(4), h }, DT_CENTER, T.text2);
         canvas_end(&c, ox, oy);
     }
 }
@@ -849,40 +975,104 @@ static void apply_window_theme(HWND hwnd)
     dwm_set(hwnd, 36, T.text);        /* caption text   */
 }
 
+static void main_compute_layout(int w, MAIN_LAYOUT *L)
+{
+    const int card_l = S(UI_MAIN_CARD_X);
+    const int card_r = w - card_l;
+    const int content_l = card_l + S(UI_MAIN_CARD_INSET_X);
+    const int content_r = card_r - S(UI_MAIN_CARD_INSET_X);
+    const int btn_r = card_r - S(UI_BUTTON_CARD_INSET);
+    const int pad_y = S(UI_CARD_PAD_Y);
+    const int title_h = S(UI_TITLE_ROW_H);
+    const int field_h = S(UI_MAIN_FIELD_H);
+    const int label_h = S(UI_MAIN_LABEL_H);
+    const int track_top_off = S(UI_MAIN_LABEL_H + UI_MAIN_LABEL_CONTROL_GAP);
+    const int track_w = card_r - card_l - 2 * S(UI_MAIN_TRACK_INSET_X);
+    const int slider_stride = S(UI_MAIN_SLIDER_ROW_H + UI_MAIN_SLIDER_GAP);
+    const int group_gap = S(UI_MAIN_GROUP_GAP);
+    const int settings_w = ui_button_width(g_font, "Settings", UI_MAIN_SETTINGS_BUTTON_W);
+    const int reset_w = ui_button_width(g_font, "Reset", UI_MAIN_RESET_BUTTON_W);
+    const int top = S(UI_CARD_GAP);
+    int y, i;
+
+    L->card_hw = (RECT){ card_l, top, card_r, top + S(UI_MAIN_HW_CARD_H) };
+    L->card_sw = (RECT){ card_l, L->card_hw.bottom + S(UI_CARD_GAP), card_r,
+                         L->card_hw.bottom + S(UI_CARD_GAP) + S(UI_MAIN_SW_CARD_H) };
+    L->card_footer = (RECT){ card_l, L->card_sw.bottom + S(UI_CARD_GAP), card_r,
+                             L->card_sw.bottom + S(UI_CARD_GAP) + S(UI_MAIN_FOOTER_CARD_H) };
+
+    y = L->card_hw.top + pad_y;
+    L->head_hw = (RECT){ content_l, y, btn_r - settings_w - S(UI_TITLE_BUTTON_GAP),
+                         y + title_h };
+    L->btn_settings = (RECT){ btn_r - settings_w, y, btn_r, y + title_h };
+    y += title_h + S(UI_TITLE_GAP);
+    L->lbl_mon = (RECT){ content_l, y, content_l + S(UI_MAIN_LABEL_W), y + field_h };
+    L->combo_mon = (RECT){ content_l + S(UI_MAIN_CONTROL_OFFSET_X), y, content_r, y + field_h };
+    y += field_h + group_gap;
+    for (i = 0; i < SLIDER_COUNT; i++) {
+        int row = y + i * slider_stride;
+        L->hw_label[i] = (RECT){ content_l, row, content_l + S(200), row + label_h };
+        L->hw_value[i] = (RECT){ content_r - S(UI_MAIN_VALUE_W), row, content_r, row + label_h };
+        L->hw_track[i] = (RECT){ card_l + S(UI_MAIN_TRACK_INSET_X), row + track_top_off,
+                                 card_l + S(UI_MAIN_TRACK_INSET_X) + track_w,
+                                 row + track_top_off + S(UI_MAIN_TRACK_H) };
+    }
+    y += S(UI_MAIN_SLIDERS_H) + group_gap;
+    L->lbl_preset = (RECT){ content_l, y, content_l + S(UI_MAIN_LABEL_W), y + field_h };
+    L->combo_preset = (RECT){ content_l + S(UI_MAIN_CONTROL_OFFSET_X), y, content_r,
+                              y + field_h };
+    y += field_h + group_gap;
+    L->lbl_input = (RECT){ content_l, y, content_l + S(UI_MAIN_LABEL_W), y + field_h };
+    L->combo_input = (RECT){ content_l + S(UI_MAIN_CONTROL_OFFSET_X), y, content_r,
+                             y + field_h };
+
+    y = L->card_sw.top + pad_y;
+    L->head_sw = (RECT){ content_l, y, btn_r - reset_w - S(UI_TITLE_BUTTON_GAP), y + title_h };
+    L->btn_sw_reset = (RECT){ btn_r - reset_w, y, btn_r, y + title_h };
+    y += title_h + S(UI_TITLE_GAP);
+    for (i = 0; i < SW_COUNT; i++) {
+        int row = y + i * slider_stride;
+        L->sw_label[i] = (RECT){ content_l, row, content_l + S(200), row + label_h };
+        L->sw_value[i] = (RECT){ content_r - S(UI_MAIN_VALUE_W), row, content_r, row + label_h };
+        L->sw_track[i] = (RECT){ card_l + S(UI_MAIN_TRACK_INSET_X), row + track_top_off,
+                                 card_l + S(UI_MAIN_TRACK_INSET_X) + track_w,
+                                 row + track_top_off + S(UI_MAIN_TRACK_H) };
+    }
+
+    y = L->card_footer.top + pad_y;
+    L->btn_startup = (RECT){ content_l, y, content_l + S(UI_MAIN_STARTUP_W), y + S(UI_BUTTON_H) };
+    L->btn_refresh = (RECT){ content_r - S(UI_MAIN_REFRESH_BUTTON_W), y, content_r,
+                             y + S(UI_BUTTON_H) };
+    y += S(UI_BUTTON_H) + S(UI_LINE_GAP);
+    L->status = (RECT){ content_l, y, content_r, y + S(UI_MAIN_STATUS_H) };
+}
+
 /* Main-window card painting (see paint_trackbar for why this is split out). */
 static void paint_main_cards(HDC target, int w, int h)
 {
     CANVAS c;
     if (canvas_begin(&c, target, w, h, T.bg)) {
-        boxed(&c, S(12), S(8), w - S(12), S(378), S(8), T.card, T.border);
-        boxed(&c, S(12), S(386), w - S(12), S(656), S(8), T.card, T.border);
-        boxed(&c, S(12), S(664), w - S(12), S(748), S(8), T.card, T.border);
+        MAIN_LAYOUT L;
+        main_compute_layout(w, &L);
+        boxed(&c, L.card_hw.left, L.card_hw.top, L.card_hw.right, L.card_hw.bottom,
+              S(UI_CARD_RADIUS), T.card, T.border);
+        boxed(&c, L.card_sw.left, L.card_sw.top, L.card_sw.right, L.card_sw.bottom,
+              S(UI_CARD_RADIUS), T.card, T.border);
+        boxed(&c, L.card_footer.left, L.card_footer.top, L.card_footer.right,
+              L.card_footer.bottom, S(UI_CARD_RADIUS), T.card, T.border);
         canvas_end(&c, 0, 0);
     }
 }
 
-/* Owner-drawn button painting for WM_DRAWITEM (see paint_trackbar). The
-   startup check state is passed in so painting never reads the registry. */
-static void paint_draw_button(HDC target, int ox, int oy, int w, int h, const char *text,
-                              int enabled, int down, int hot, int focused)
+/* Owner-drawn button painting for WM_DRAWITEM (see paint_trackbar); all
+ * main-window buttons share ui_draw_button with Settings. */
+static void paint_draw_ui_button(HDC target, int ox, int oy, int w, int h,
+                                 const char *text, int enabled, int down, int hot,
+                                 int focused)
 {
     CANVAS c;
     if (canvas_begin(&c, target, w, h, T.card)) {
-        RECT r = { 0, 0, w, h };
-        COLORREF fill = enabled ? (down ? T.pressed : (hot ? T.hover : T.control)) : T.border;
-        COLORREF edge = enabled ? (focused ? T.accent : T.border) : T.track;
-        boxed(&c, 0, 0, w, h, S(5), fill, edge);
-        canvas_text(&c, text, r, DT_CENTER, (!enabled || down) ? T.text2 : T.text);
-        canvas_end(&c, ox, oy);
-    }
-}
-
-static void paint_draw_settings_button(HDC target, int ox, int oy, int w, int h,
-                                       const char *text, int enabled, int down, int hot)
-{
-    CANVAS c;
-    if (canvas_begin(&c, target, w, h, T.card)) {
-        ui_draw_button(&c, (RECT){ 0, 0, w, h }, text, enabled, down, hot);
+        ui_draw_button(&c, (RECT){ 0, 0, w, h }, text, enabled, down, hot, focused);
         canvas_end(&c, ox, oy);
     }
 }
@@ -897,19 +1087,12 @@ static void paint_draw_startup(HDC target, int ox, int oy, int w, int h, const c
         COLORREF fill = checked ? T.accent : (hot ? T.hover : T.control);
         COLORREF edge = (checked || focused) ? T.accent : T.border;
         boxed(&c, bx, by, bx + box, by + box, S(4), fill, edge);
+        if (checked)
+            canvas_text_w(&c, g_font_icon_small, GLYPH_CHECK_MARK,
+                          (RECT){ bx, by, bx + box, by + box }, DT_CENTER, T.on_accent);
         RECT tr = { bx + box + S(10), 0, w, h };
         canvas_text(&c, text, tr, DT_LEFT, T.text);
         canvas_end(&c, ox, oy);
-    }
-    if (checked) {
-        int ox2 = ox + bx, oy2 = oy + by;
-        HPEN pen = CreatePen(PS_SOLID, S(2), T.on_accent);
-        HGDIOBJ old = SelectObject(target, pen);
-        MoveToEx(target, ox2 + S(4), oy2 + S(9), NULL);
-        LineTo(target, ox2 + S(8), oy2 + S(13));
-        LineTo(target, ox2 + S(14), oy2 + S(5));
-        SelectObject(target, old);
-        DeleteObject(pen);
     }
 }
 
@@ -975,19 +1158,13 @@ static int ui_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *result
                                startup_is_enabled(),
                                GetPropA(d->hwndItem, "hot") != NULL,
                                focus_visible(d->hwndItem));
-        } else if (d->CtlType == ODT_BUTTON && d->CtlID == ID_SETTINGS) {
-            GetWindowTextA(d->hwndItem, text, sizeof(text));
-            paint_draw_settings_button(d->hDC, d->rcItem.left, d->rcItem.top, w, h, text,
-                                       IsWindowEnabled(d->hwndItem),
-                                       (d->itemState & ODS_SELECTED) != 0,
-                                       GetPropA(d->hwndItem, "hot") != NULL);
         } else if (d->CtlType == ODT_BUTTON) {
             GetWindowTextA(d->hwndItem, text, sizeof(text));
-            paint_draw_button(d->hDC, d->rcItem.left, d->rcItem.top, w, h, text,
-                              IsWindowEnabled(d->hwndItem),
-                              (d->itemState & ODS_SELECTED) != 0,
-                              GetPropA(d->hwndItem, "hot") != NULL,
-                              focus_visible(d->hwndItem));
+            paint_draw_ui_button(d->hDC, d->rcItem.left, d->rcItem.top, w, h, text,
+                                 IsWindowEnabled(d->hwndItem),
+                                 (d->itemState & ODS_SELECTED) != 0,
+                                 GetPropA(d->hwndItem, "hot") != NULL,
+                                 focus_visible(d->hwndItem));
         } else if (d->CtlType == ODT_COMBOBOX) {
             if (d->itemState & ODS_COMBOBOXEDIT) {
                 InvalidateRect(d->hwndItem, NULL, FALSE);
@@ -1432,8 +1609,6 @@ static void set_status(const char *text)
 }
 
 /* ---------------- Software color (driver-like, no DDC) ---------------- */
-
-enum { SW_TEMP, SW_BRIGHT, SW_HUE, SW_CONTRAST, SW_SAT, SW_COUNT };
 
 typedef struct {
     int         id;
@@ -2179,6 +2354,20 @@ static void adjust_window_rect_for_dpi(RECT *rc, DWORD style, int dpi)
     AdjustWindowRect(rc, style, FALSE);
 }
 
+/* Outer window rect for a logical client size: client scaling and frame
+ * metrics must use the same effective UI DPI (g_dpi), never the real monitor
+ * DPI, or frames/captions mismatch when resolution scaling or clamping is active. */
+static RECT window_rect_for_client_logical(int logical_w, int logical_h, int dpi, DWORD style)
+{
+    RECT rc;
+    rc.left = 0;
+    rc.top = 0;
+    rc.right = MulDiv(logical_w, dpi, 96);
+    rc.bottom = MulDiv(logical_h, dpi, 96);
+    adjust_window_rect_for_dpi(&rc, style, dpi);
+    return rc;
+}
+
 static int window_monitor_dpi(HWND hwnd)
 {
     typedef UINT (WINAPI *PFN)(HWND);
@@ -2312,6 +2501,8 @@ typedef struct {
     char device_hint[192];
     int device_bad;
     RECT rc_refresh, rc_update, rc_close;
+    RECT rc_header_card, rc_device_card, rc_update_card, rc_progress;
+    RECT rc_rows[4];
 } SETTINGS_UI;
 
 static SETTINGS_UI g_settings;
@@ -2921,20 +3112,97 @@ static const char *settings_update_label(const SETTINGS_UI *s)
     }
 }
 
+static int ui_text_width(HFONT font, const char *text)
+{
+    SIZE sz = { 0, 0 };
+    HDC dc;
+    HGDIOBJ old;
+    if (!font || !text || !*text)
+        return 0;
+    dc = GetDC(NULL);
+    if (!dc)
+        return 0;
+    old = SelectObject(dc, font);
+    GetTextExtentPoint32A(dc, text, lstrlenA(text), &sz);
+    SelectObject(dc, old);
+    ReleaseDC(NULL, dc);
+    return sz.cx;
+}
+
+/* Right-anchored action buttons share UI_BUTTON_RIGHT_INSET; width is the
+ * measured label plus UI_BUTTON_PAD_X on both sides, never below min_logical_w. */
+static int ui_button_width(HFONT font, const char *label, int min_logical_w)
+{
+    int min_w = S(min_logical_w);
+    int fit_w = ui_text_width(font, label) + S(2 * UI_BUTTON_PAD_X);
+    return fit_w > min_w ? fit_w : min_w;
+}
+
+static int settings_update_has_progress(const SETTINGS_UI *s)
+{
+    return s->state == SET_UPD_DOWNLOADING || s->state == SET_UPD_VERIFYING ||
+           s->state == SET_UPD_INSTALLING;
+}
+
+/* All Settings action buttons share one width (the longest adaptive label plus
+ * button padding, with a sane minimum) and stay right-anchored and 32px tall. */
+static int settings_button_width(void)
+{
+    static const char *const labels[] = {
+        "Check for updates", "Retry check", "Checking...", "Download & install",
+        "Cancel download", "Canceling...", "Installing...", "Update installed",
+        "Refresh check", "Close"
+    };
+    int width = S(UI_SETTINGS_BUTTON_MIN_W);
+    for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i) {
+        int fit = ui_button_width(g_font, labels[i], 0);
+        if (fit > width)
+            width = fit;
+    }
+    return width;
+}
+
 static void settings_layout(SETTINGS_UI *s, int w, int h)
 {
-    const int right = w - S(UI_CARD_X + UI_CARD_INSET);
-    const int dev_top = S(UI_DEVICE_Y);
-    const int upd_top = S(UI_UPDATE_Y);
+    const int cx = S(UI_CARD_X);
+    const int content_l = cx + S(UI_CARD_INSET);
+    const int content_r = w - cx - S(UI_CARD_INSET);
     const int btn_right = w - S(UI_BUTTON_RIGHT_INSET);
-    const int btn_top = upd_top + S(UI_UPDATE_BUTTON_Y);
+    const int pad_y = S(UI_SETTINGS_CARD_PAD_Y);
+    const int title_h = S(UI_TITLE_ROW_H);
+    const int header_top = S(UI_HEADER_Y);
+    const int header_h = S(UI_HEADER_CARD_H);
+    const int device_top = header_top + header_h + S(UI_CARD_GAP);
+    const int device_h = S(UI_DEVICE_CARD_H);
+    const int update_top = device_top + device_h + S(UI_CARD_GAP);
+    const int update_h = S(settings_update_has_progress(s) ? UI_UPDATE_CARD_PROGRESS_H
+                                                           : UI_UPDATE_CARD_H);
+    const int button_w = settings_button_width();
+    const int close_top = header_top + pad_y + (S(UI_HEADER_CONTENT_H) - title_h) / 2;
+    int rows_top, i;
     (void)h;
-    s->rc_refresh = (RECT){ btn_right - S(UI_REFRESH_BUTTON_W), dev_top + S(8), btn_right,
-                            dev_top + S(8) + S(UI_BUTTON_H) };
-    s->rc_close = (RECT){ btn_right - S(UI_HEADER_BUTTON_W), S(23),
-                          btn_right, S(23) + S(UI_HEADER_BUTTON_H) };
-    s->rc_update = (RECT){ right - S(UI_UPDATE_BUTTON_W), btn_top, right,
-                           btn_top + S(UI_BUTTON_H) };
+    s->rc_header_card = (RECT){ cx, header_top, w - cx, header_top + header_h };
+    s->rc_device_card = (RECT){ cx, device_top, w - cx, device_top + device_h };
+    s->rc_update_card = (RECT){ cx, update_top, w - cx, update_top + update_h };
+    s->rc_refresh = (RECT){ btn_right - button_w, device_top + pad_y, btn_right,
+                            device_top + pad_y + title_h };
+    s->rc_update = (RECT){ btn_right - button_w, update_top + pad_y, btn_right,
+                           update_top + pad_y + title_h };
+    s->rc_close = (RECT){ btn_right - button_w, close_top, btn_right, close_top + title_h };
+    rows_top = device_top + pad_y + title_h + S(UI_TITLE_GAP) + S(UI_BODY_LINE_H) +
+               S(UI_LINE_GAP);
+    for (i = 0; i < 4; ++i) {
+        int y = rows_top + i * S(UI_ROW_H);
+        s->rc_rows[i] = (RECT){ content_l, y, content_r, y + S(UI_ROW_H) };
+    }
+    s->rc_progress = (RECT){ 0, 0, 0, 0 };
+    if (settings_update_has_progress(s)) {
+        int status_top = update_top + pad_y + title_h + S(UI_TITLE_GAP);
+        int detail_bottom = status_top + S(UI_BODY_LINE_H) + S(UI_LINE_GAP) + S(UI_SMALL_LINE_H);
+        int progress_top = detail_bottom + S(UI_PROGRESS_GAP);
+        s->rc_progress = (RECT){ content_l, progress_top, content_r,
+                                 progress_top + S(UI_PROGRESS_H) };
+    }
 }
 
 static int settings_rect_has(const RECT *r, POINT p)
@@ -2979,97 +3247,121 @@ static void settings_paint(HDC target, int w, int h, const SETTINGS_UI *s)
 {
     SETTINGS_UI tmp = *s;
     CANVAS c;
-    const int cx = S(UI_CARD_X);
     const int left = S(UI_CARD_X + UI_CARD_INSET);
     const int right = w - S(UI_CARD_X + UI_CARD_INSET);
-    const int dev_top = S(UI_DEVICE_Y);
-    const int upd_top = S(UI_UPDATE_Y);
+    const int pad_y = S(UI_SETTINGS_CARD_PAD_Y);
+    const int title_h = S(UI_TITLE_ROW_H);
+    const int focus_now = g_settings_hwnd && focus_visible(g_settings_hwnd);
     char subtitle[96];
     if (!canvas_begin(&c, target, w, h, T.bg))
         return;
     settings_layout(&tmp, w, h);
 
-    /* Header card (LightAPO geometry: title 26 display, subtitle 11 small). */
-    ui_draw_card(&c, cx, S(UI_HEADER_Y), w - cx, S(UI_HEADER_Y + UI_HEADER_H));
-    canvas_text_font(&c, g_font_header, "Settings",
-                     (RECT){ cx + S(16), S(8), w - cx - S(16), S(42) }, DT_LEFT, T.text);
-    snprintf(subtitle, sizeof(subtitle), "Device readiness and updates - LightMonitor v%s%s",
-             LIGHTMONITOR_VERSION_ANSI, g_dev ? " (DEV)" : "");
-    canvas_text_font(&c, g_font_small_ui, subtitle,
-                     (RECT){ cx + S(16), S(42), tmp.rc_close.left - S(8), S(58) },
-                     DT_LEFT | DT_END_ELLIPSIS, T.text2);
+    /* Header card: title 20 display + 11 small subtitle, Close centered in the content block. */
+    ui_draw_card(&c, tmp.rc_header_card.left, tmp.rc_header_card.top, tmp.rc_header_card.right,
+                 tmp.rc_header_card.bottom);
+    {
+        int text_left = tmp.rc_header_card.left + S(UI_CARD_INSET);
+        int text_right = tmp.rc_close.left - S(UI_TITLE_BUTTON_GAP);
+        int title_top = tmp.rc_header_card.top + pad_y;
+        int sub_top = title_top + S(UI_HEADER_TITLE_H) + S(UI_HEADER_TEXT_GAP);
+        canvas_text_font(&c, g_font_header, "Settings",
+                         (RECT){ text_left, title_top, text_right,
+                                 title_top + S(UI_HEADER_TITLE_H) }, DT_LEFT, T.text);
+        snprintf(subtitle, sizeof(subtitle), "Device readiness and updates - LightMonitor v%s%s",
+                 LIGHTMONITOR_VERSION_ANSI, g_dev ? " (DEV)" : "");
+        canvas_text_font(&c, g_font_small_ui, subtitle,
+                         (RECT){ text_left, sub_top, text_right, sub_top + S(UI_HEADER_SUB_H) },
+                         DT_LEFT | DT_END_ELLIPSIS, T.text2);
+    }
     ui_draw_button(&c, tmp.rc_close, "Close",
                    settings_action_enabled(s, SET_ACT_CLOSE),
                    s->pressed_action == SET_ACT_CLOSE,
-                   s->hover_action == SET_ACT_CLOSE);
+                   s->hover_action == SET_ACT_CLOSE,
+                   focus_now && s->focus_action == SET_ACT_CLOSE);
 
-    /* Device readiness card. */
-    ui_draw_card(&c, cx, dev_top, w - cx, dev_top + S(UI_DEVICE_H));
-    canvas_text_font(&c, g_font_small_strong, "Device readiness",
-                     (RECT){ left, dev_top + S(8), tmp.rc_refresh.left - S(8),
-                             dev_top + S(24) },
-                     DT_LEFT, T.text2);
-    ui_draw_button(&c, tmp.rc_refresh, "Refresh check",
-                   settings_action_enabled(s, SET_ACT_REFRESH),
-                   s->pressed_action == SET_ACT_REFRESH,
-                   s->hover_action == SET_ACT_REFRESH);
-    canvas_text_font(&c, g_font, s->device_summary,
-                     (RECT){ left, dev_top + S(30), tmp.rc_refresh.left - S(8),
-                             dev_top + S(52) },
-                     DT_LEFT | DT_END_ELLIPSIS, s->device_bad ? T.bad : T.good);
+    /* Device readiness card: title row action + summary + status rows + hint. */
+    ui_draw_card(&c, tmp.rc_device_card.left, tmp.rc_device_card.top, tmp.rc_device_card.right,
+                 tmp.rc_device_card.bottom);
     {
-        static const char *labels[4] = { "Monitors", "DDC/CI probe", "Software color",
-                                         "Permissions" };
-        for (int i = 0; i < 4; ++i) {
-            int y = dev_top + S(56) + S(UI_ROW_H) * i;
-            canvas_text_w(&c, g_font_icon_small,
-                          s->device_severity[i] == 2 ? L"\uE73E" : L"\uE7BA",
-                          (RECT){ left, y, left + S(16), y + S(24) }, DT_CENTER,
-                          settings_severity_color(s->device_severity[i]));
-            canvas_text_font(&c, g_font_small_ui, labels[i],
-                             (RECT){ left + S(22), y, left + S(146), y + S(24) },
-                             DT_LEFT, T.text2);
-            canvas_text_font(&c, g_font, s->device_value[i],
-                             (RECT){ left + S(150), y, right, y + S(24) },
-                             DT_LEFT | DT_END_ELLIPSIS, T.text);
+        int title_top = tmp.rc_device_card.top + pad_y;
+        int content_top = title_top + title_h + S(UI_TITLE_GAP);
+        int hint_top = tmp.rc_rows[3].bottom + S(UI_LINE_GAP);
+        canvas_text_font(&c, g_font_small_strong, "Device readiness",
+                         (RECT){ left, title_top,
+                                 tmp.rc_refresh.left - S(UI_TITLE_BUTTON_GAP),
+                                 title_top + title_h },
+                         DT_LEFT | DT_END_ELLIPSIS, T.text2);
+        ui_draw_button(&c, tmp.rc_refresh, "Refresh check",
+                       settings_action_enabled(s, SET_ACT_REFRESH),
+                       s->pressed_action == SET_ACT_REFRESH,
+                       s->hover_action == SET_ACT_REFRESH,
+                       focus_now && s->focus_action == SET_ACT_REFRESH);
+        canvas_text_font(&c, g_font, s->device_summary,
+                         (RECT){ left, content_top, right, content_top + S(UI_BODY_LINE_H) },
+                         DT_LEFT | DT_END_ELLIPSIS, s->device_bad ? T.bad : T.good);
+        {
+            static const char *labels[4] = { "Monitors", "DDC/CI probe", "Software color",
+                                             "Permissions" };
+            for (int i = 0; i < 4; ++i) {
+                int row_top = tmp.rc_rows[i].top, row_bottom = tmp.rc_rows[i].bottom;
+                canvas_text_w(&c, g_font_icon_small,
+                              s->device_severity[i] == 2 ? GLYPH_CHECK_MARK : GLYPH_WARNING,
+                              (RECT){ left, row_top, left + S(16), row_bottom }, DT_CENTER,
+                              settings_severity_color(s->device_severity[i]));
+                canvas_text_font(&c, g_font_small_ui, labels[i],
+                                 (RECT){ left + S(22), row_top, left + S(146), row_bottom },
+                                 DT_LEFT, T.text2);
+                canvas_text_font(&c, g_font, s->device_value[i],
+                                 (RECT){ left + S(150), row_top, right, row_bottom },
+                                 DT_LEFT | DT_END_ELLIPSIS, T.text);
+            }
         }
+        canvas_text_font(&c, g_font_small_ui, s->device_hint,
+                         (RECT){ left, hint_top, right, hint_top + S(UI_SMALL_LINE_H) },
+                         DT_LEFT | DT_END_ELLIPSIS,
+                         s->device_bad ? T.bad : T.text2);
     }
-    canvas_text_font(&c, g_font_small_ui, s->device_hint,
-                     (RECT){ left, dev_top + S(162), right, dev_top + S(178) },
-                     DT_LEFT | DT_END_ELLIPSIS,
-                     s->device_bad ? T.bad : T.text2);
 
-    /* Updates card: plain LightAPO buttons, accent progress and status colors. */
-    ui_draw_card(&c, cx, upd_top, w - cx, upd_top + S(UI_UPDATE_H));
-    canvas_text_font(&c, g_font_small_strong, "Updates",
-                     (RECT){ left, upd_top + S(8), right, upd_top + S(24) },
-                     DT_LEFT, T.text2);
-    canvas_text_font(&c, g_font, s->status,
-                     (RECT){ left, upd_top + S(26), right, upd_top + S(48) },
-                     DT_LEFT | DT_END_ELLIPSIS, settings_status_color(s));
-    canvas_text_font(&c, g_font_small_ui, s->detail,
-                     (RECT){ left, upd_top + S(48), right, upd_top + S(64) },
-                     DT_LEFT | DT_END_ELLIPSIS, T.text2);
-    ui_draw_button(&c, tmp.rc_update, settings_update_label(s),
-                   settings_action_enabled(s, SET_ACT_UPDATE),
-                   s->pressed_action == SET_ACT_UPDATE,
-                   s->hover_action == SET_ACT_UPDATE);
-    if (s->state == SET_UPD_DOWNLOADING || s->state == SET_UPD_VERIFYING ||
-        s->state == SET_UPD_INSTALLING) {
-        int px0 = left, px1 = right;
-        int py0 = upd_top + S(UI_UPDATE_PROGRESS_Y), py1 = py0 + S(6);
-        int fill_pct = s->state == SET_UPD_DOWNLOADING && s->progress >= 0 ? s->progress
-                       : s->state == SET_UPD_DOWNLOADING ? 10
-                       : 100;
-        if (fill_pct < 0)
-            fill_pct = 0;
-        if (fill_pct > 100)
-            fill_pct = 100;
-        round_fill(&c, px0, py0, px1, py1, S(3), T.track);
-        if (fill_pct > 0) {
-            int fx = px0 + (int)((long long)(px1 - px0) * fill_pct / 100);
-            if (fx > px0)
-                round_fill(&c, px0, py0, fx, py1, S(3), T.accent);
+    /* Updates card: adaptive button in title row, status/detail below, progress in body. */
+    ui_draw_card(&c, tmp.rc_update_card.left, tmp.rc_update_card.top, tmp.rc_update_card.right,
+                 tmp.rc_update_card.bottom);
+    {
+        int title_top = tmp.rc_update_card.top + pad_y;
+        int status_top = title_top + title_h + S(UI_TITLE_GAP);
+        int detail_top = status_top + S(UI_BODY_LINE_H) + S(UI_LINE_GAP);
+        canvas_text_font(&c, g_font_small_strong, "Updates",
+                         (RECT){ left, title_top,
+                                 tmp.rc_update.left - S(UI_TITLE_BUTTON_GAP),
+                                 title_top + title_h },
+                         DT_LEFT | DT_END_ELLIPSIS, T.text2);
+        canvas_text_font(&c, g_font, s->status,
+                         (RECT){ left, status_top, right, status_top + S(UI_BODY_LINE_H) },
+                         DT_LEFT | DT_END_ELLIPSIS, settings_status_color(s));
+        canvas_text_font(&c, g_font_small_ui, s->detail,
+                         (RECT){ left, detail_top, right, detail_top + S(UI_SMALL_LINE_H) },
+                         DT_LEFT | DT_END_ELLIPSIS, T.text2);
+        ui_draw_button(&c, tmp.rc_update, settings_update_label(s),
+                       settings_action_enabled(s, SET_ACT_UPDATE),
+                       s->pressed_action == SET_ACT_UPDATE,
+                       s->hover_action == SET_ACT_UPDATE,
+                       focus_now && s->focus_action == SET_ACT_UPDATE);
+        if (settings_update_has_progress(s)) {
+            int px0 = tmp.rc_progress.left, px1 = tmp.rc_progress.right;
+            int py0 = tmp.rc_progress.top, py1 = tmp.rc_progress.bottom;
+            int fill_pct = s->state == SET_UPD_DOWNLOADING && s->progress >= 0 ? s->progress
+                           : s->state == SET_UPD_DOWNLOADING ? 10
+                           : 100;
+            if (fill_pct < 0)
+                fill_pct = 0;
+            if (fill_pct > 100)
+                fill_pct = 100;
+            round_fill(&c, px0, py0, px1, py1, S(UI_PROGRESS_H / 2), T.track);
+            if (fill_pct > 0) {
+                int fx = px0 + (int)((long long)(px1 - px0) * fill_pct / 100);
+                if (fx > px0)
+                    round_fill(&c, px0, py0, fx, py1, S(UI_PROGRESS_H / 2), T.accent);
+            }
         }
     }
     canvas_end(&c, 0, 0);
@@ -3311,20 +3603,36 @@ static void settings_open(HWND owner)
     wc.lpszClassName = dev_settings_class();
     if (!RegisterClassA(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
         return;
-    style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
-    rc.left = 0;
-    rc.top = 0;
-    rc.right = S(560);
-    rc.bottom = S(440);
-    adjust_window_rect_for_dpi(&rc, style, g_monitor_dpi);
-    hwnd = CreateWindowExA(0, wc.lpszClassName, dev_settings_title(), style,
-                           CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left,
-                           rc.bottom - rc.top, owner, NULL, inst, NULL);
+    if (owner && IsWindow(owner))
+        sync_ui_scale(owner, 0, NULL, 0);
+    style = LM_SETTINGS_WINDOW_STYLE;
+    rc = window_rect_for_client_logical(UI_SETTINGS_W, UI_SETTINGS_H, g_dpi, style);
+    {
+        RECT work;
+        HMONITOR mon = owner && IsWindow(owner)
+                           ? MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST) : NULL;
+        int ow = rc.right - rc.left, oh = rc.bottom - rc.top;
+        int wx, wy, ww, wh;
+        monitor_work_area(mon, &work);
+        ww = work.right - work.left;
+        wh = work.bottom - work.top;
+        if (ow > ww) ow = ww;
+        if (oh > wh) oh = wh;
+        wx = work.left + (ww - ow) / 2;
+        wy = work.top + (wh - oh) / 2;
+        if (wx < work.left) wx = work.left;
+        if (wy < work.top) wy = work.top;
+        if (wx + ow > work.right) wx = work.right - ow;
+        if (wy + oh > work.bottom) wy = work.bottom - oh;
+        if (wx < work.left) wx = work.left;
+        if (wy < work.top) wy = work.top;
+        hwnd = CreateWindowExA(0, wc.lpszClassName, dev_settings_title(), style,
+                               wx, wy, ow, oh, owner, NULL, inst, NULL);
+    }
     if (!hwnd)
         return;
     g_settings_hwnd = hwnd;
     apply_window_theme(hwnd);
-    center_window(hwnd);
     ShowWindow(hwnd, SW_SHOWNORMAL);
     UpdateWindow(hwnd);
     force_foreground(hwnd);
@@ -3546,9 +3854,9 @@ static void tray_flyout_sync_from_main(TRAY_FLYOUT *f)
 
 static void tray_flyout_layout(TRAY_FLYOUT *f)
 {
-    const int pad = S(14);
-    const int cpad = S(12);
-    f->width = S(324);
+    const int pad = S(TRAY_PAD);
+    const int cpad = S(TRAY_CPAD);
+    f->width = S(TRAY_W);
     const int cx0 = pad + cpad, cx1 = f->width - pad - cpad;
     const int top = pad + S(40) + S(12);
     int cy = top + S(12) + S(18) + S(16) + S(8);
@@ -3567,8 +3875,8 @@ static void tray_flyout_layout(TRAY_FLYOUT *f)
     f->rc_card = (RECT){ pad, top, f->width - pad, cy };
     int y = f->rc_card.bottom + S(10);
     for (int i = 0; i < f->row_count; i++) {
-        f->rc_rows[i] = (RECT){ pad - S(4), y, f->width - S(20), y + S(38) };
-        y += S(38);
+        f->rc_rows[i] = (RECT){ pad - S(4), y, f->width - S(20), y + S(TRAY_ROW_H) };
+        y += S(TRAY_ROW_H);
     }
     f->content_h = y + S(10);
     f->height = f->content_h;
@@ -3656,7 +3964,7 @@ static void tray_draw_slider(CANVAS *c, const TRAY_FLYOUT *f, RECT lr, RECT tr,
             round_fill(c, tr.left, cy - S(2), x, cy + S(2), S(2), T.accent);
         const int o = S(7);
         const int hot = enabled && (f->dragging == hit_id || f->hover == hit_id);
-        const COLORREF edge = hot ? T.accent : (g_dark ? T.border : RGB(204, 204, 204));
+        const COLORREF edge = hot ? T.accent : T.thumb_edge;
         boxed(c, x - o, cy - o, x + o, cy + o, o, enabled ? T.thumb : T.control, edge);
     } else {
         const int o = S(6);
@@ -3674,11 +3982,11 @@ static void tray_flyout_paint(TRAY_FLYOUT *f, HDC target, int w, int h)
     const int saved = SaveDC(c.dc);
     IntersectClipRect(c.dc, S(1), S(1), w - S(1), h - S(1));
 
-    const int pad = S(14);
-    const int tile = S(32);
+    const int pad = S(TRAY_PAD);
+    const int tile = S(TRAY_TILE);
     RECT rTile = tray_shift_rect(f, (RECT){ pad, pad, pad + tile, pad + tile });
     round_fill(&c, rTile.left, rTile.top, rTile.right, rTile.bottom, S(8), T.accent);
-    canvas_text_w(&c, g_font_icon, L"\uE7F4", rTile, DT_CENTER, T.on_accent);
+    canvas_text_w(&c, g_font_icon, GLYPH_MONITOR, rTile, DT_CENTER, T.on_accent);
     const int tx = pad + tile + S(10);
     canvas_text_font(&c, g_font_strong, "LightMonitor",
                      tray_shift_rect(f, (RECT){ tx, pad + S(1), w - pad, pad + S(20) }),
@@ -3688,12 +3996,12 @@ static void tray_flyout_paint(TRAY_FLYOUT *f, HDC target, int w, int h)
                      tray_shift_rect(f, (RECT){ tx, pad + S(19), w - pad, pad + S(34) }),
                      DT_LEFT, T.text2);
 
-    const int cpad = S(12);
+    const int cpad = S(TRAY_CPAD);
     const int cx0 = pad + cpad, cx1 = f->width - pad - cpad;
     RECT card = tray_shift_rect(f, f->rc_card);
     boxed(&c, card.left, card.top, card.right, card.bottom, S(8), T.bg, T.border);
     const int top = f->rc_card.top;
-    canvas_text_w(&c, g_font_icon_small, L"\uE7F4",
+    canvas_text_w(&c, g_font_icon_small, GLYPH_MONITOR,
                   tray_shift_rect(f, (RECT){ cx0, top + S(12), cx0 + S(18), top + S(30) }),
                   DT_CENTER, T.accent);
     canvas_text_font(&c, g_font_strong,
@@ -3726,7 +4034,7 @@ static void tray_flyout_paint(TRAY_FLYOUT *f, HDC target, int w, int h)
                          (RECT){ rb.left + S(10), rb.top, yes.left - S(4), rb.bottom },
                          DT_LEFT | DT_END_ELLIPSIS, T.text);
         const COLORREF yfill = f->hover == TRAY_HIT_CONFIRM_YES
-                                   ? mix_color(T.accent, RGB(255, 255, 255), 0.14)
+                                   ? T.accent_hover
                                    : T.accent;
         round_fill(&c, yes.left, yes.top, yes.right, yes.bottom, S(5), yfill);
         canvas_text_font(&c, g_font_strong, "Yes", yes, DT_CENTER, T.on_accent);
@@ -3737,7 +4045,7 @@ static void tray_flyout_paint(TRAY_FLYOUT *f, HDC target, int w, int h)
     } else {
         if (f->reset_on) {
             const COLORREF fill = f->hover == TRAY_HIT_RESET
-                                      ? mix_color(T.accent, RGB(255, 255, 255), 0.14)
+                                      ? T.accent_hover
                                       : T.accent;
             round_fill(&c, rb.left, rb.top, rb.right, rb.bottom, S(6), fill);
         } else {
@@ -4143,10 +4451,10 @@ static int show_tray_flyout(HWND owner, POINT anchor)
     f.dragging = 0;
     f.row_id[0] = TRAY_ROW_REFRESH;
     f.row_label[0] = "Refresh";
-    f.row_glyph[0] = L"\uE72C";
+    f.row_glyph[0] = GLYPH_REFRESH;
     f.row_id[1] = TRAY_ROW_OPEN; // bottom row of every Light quick panel: Open
     f.row_label[1] = "Open LightMonitor";
-    f.row_glyph[1] = L"\uE8A7";
+    f.row_glyph[1] = GLYPH_OPEN;
     f.row_count = 2;
     tray_flyout_layout(&f);
     tray_flyout_sync_from_main(&f);
@@ -4340,50 +4648,84 @@ static void place_hwnd(HWND c, int x, int y, int w, int h)
  * it so paint, hit-testing and native controls always share the same rects. */
 static void layout_main_controls(HWND hwnd)
 {
-    int y, i;
+    RECT cr;
+    MAIN_LAYOUT L;
+    int w, i;
     if (!hwnd)
         return;
-    place_child(hwnd, ID_HEAD_MON, S(28), S(20), S(220), S(18));
-    place_child(hwnd, ID_SETTINGS, S(304), S(12), S(88), S(32));
-    place_child(hwnd, ID_HEAD_DRV, S(28), S(398), S(220), S(18));
-    place_child(hwnd, ID_LBL_MON, S(28), S(46), S(130), S(20));
-    place_child(hwnd, ID_MONITOR, S(172), S(46), S(220), S(220));
+    if (!GetClientRect(hwnd, &cr) || cr.right <= 0)
+        cr.right = S(UI_MAIN_W);
+    w = cr.right;
+    main_compute_layout(w, &L);
+    place_child(hwnd, ID_HEAD_MON, L.head_hw.left, L.head_hw.top,
+                L.head_hw.right - L.head_hw.left, L.head_hw.bottom - L.head_hw.top);
+    place_child(hwnd, ID_SETTINGS, L.btn_settings.left, L.btn_settings.top,
+                L.btn_settings.right - L.btn_settings.left,
+                L.btn_settings.bottom - L.btn_settings.top);
+    place_child(hwnd, ID_HEAD_DRV, L.head_sw.left, L.head_sw.top,
+                L.head_sw.right - L.head_sw.left, L.head_sw.bottom - L.head_sw.top);
+    place_child(hwnd, ID_LBL_MON, L.lbl_mon.left, L.lbl_mon.top,
+                L.lbl_mon.right - L.lbl_mon.left, L.lbl_mon.bottom - L.lbl_mon.top);
+    place_hwnd(GetDlgItem(hwnd, ID_MONITOR), L.combo_mon.left, L.combo_mon.top,
+               L.combo_mon.right - L.combo_mon.left, S(UI_MAIN_COMBO_DROPDOWN_H));
     for (i = 0; i < SLIDER_COUNT; i++) {
-        y = 80 + i * 42;
-        place_child(hwnd, ID_LBL_HW_BASE + i, S(28), S(y), S(200), S(20));
-        place_hwnd(g_values[i], S(342), S(y), S(50), S(20));
-        place_hwnd(g_trackbars[i], S(24), S(y + 20), S(372), S(22));
+        place_child(hwnd, ID_LBL_HW_BASE + i, L.hw_label[i].left, L.hw_label[i].top,
+                    L.hw_label[i].right - L.hw_label[i].left,
+                    L.hw_label[i].bottom - L.hw_label[i].top);
+        place_hwnd(g_values[i], L.hw_value[i].left, L.hw_value[i].top,
+                   L.hw_value[i].right - L.hw_value[i].left,
+                   L.hw_value[i].bottom - L.hw_value[i].top);
+        place_hwnd(g_trackbars[i], L.hw_track[i].left, L.hw_track[i].top,
+                   L.hw_track[i].right - L.hw_track[i].left,
+                   L.hw_track[i].bottom - L.hw_track[i].top);
     }
-    place_child(hwnd, ID_LBL_PRESET, S(28), S(304), S(130), S(20));
-    place_child(hwnd, ID_PRESET, S(172), S(298), S(220), S(220));
-    place_child(hwnd, ID_LBL_INPUT, S(28), S(344), S(130), S(20));
-    place_child(hwnd, ID_INPUT, S(172), S(338), S(220), S(220));
+    place_child(hwnd, ID_LBL_PRESET, L.lbl_preset.left, L.lbl_preset.top,
+                L.lbl_preset.right - L.lbl_preset.left,
+                L.lbl_preset.bottom - L.lbl_preset.top);
+    place_hwnd(GetDlgItem(hwnd, ID_PRESET), L.combo_preset.left, L.combo_preset.top,
+               L.combo_preset.right - L.combo_preset.left, S(UI_MAIN_COMBO_DROPDOWN_H));
+    place_child(hwnd, ID_LBL_INPUT, L.lbl_input.left, L.lbl_input.top,
+                L.lbl_input.right - L.lbl_input.left, L.lbl_input.bottom - L.lbl_input.top);
+    place_hwnd(GetDlgItem(hwnd, ID_INPUT), L.combo_input.left, L.combo_input.top,
+               L.combo_input.right - L.combo_input.left, S(UI_MAIN_COMBO_DROPDOWN_H));
     for (i = 0; i < SW_COUNT; i++) {
-        y = 432 + i * 42;
-        place_child(hwnd, ID_LBL_SW_BASE + i, S(28), S(y), S(200), S(20));
-        place_hwnd(g_sw_values[i], S(332), S(y), S(60), S(20));
-        place_hwnd(g_sw_trackbars[i], S(24), S(y + 20), S(372), S(22));
+        place_child(hwnd, ID_LBL_SW_BASE + i, L.sw_label[i].left, L.sw_label[i].top,
+                    L.sw_label[i].right - L.sw_label[i].left,
+                    L.sw_label[i].bottom - L.sw_label[i].top);
+        place_hwnd(g_sw_values[i], L.sw_value[i].left, L.sw_value[i].top,
+                   L.sw_value[i].right - L.sw_value[i].left,
+                   L.sw_value[i].bottom - L.sw_value[i].top);
+        place_hwnd(g_sw_trackbars[i], L.sw_track[i].left, L.sw_track[i].top,
+                   L.sw_track[i].right - L.sw_track[i].left,
+                   L.sw_track[i].bottom - L.sw_track[i].top);
     }
-    place_child(hwnd, ID_SW_RESET, S(326), S(398), S(66), S(26));
-    place_child(hwnd, ID_STARTUP, S(28), S(676), S(244), S(26));
-    place_child(hwnd, ID_REFRESH, S(280), S(676), S(120), S(26));
-    place_child(hwnd, ID_STATUS, S(28), S(710), S(364), S(24));
+    place_child(hwnd, ID_SW_RESET, L.btn_sw_reset.left, L.btn_sw_reset.top,
+                L.btn_sw_reset.right - L.btn_sw_reset.left,
+                L.btn_sw_reset.bottom - L.btn_sw_reset.top);
+    place_child(hwnd, ID_STARTUP, L.btn_startup.left, L.btn_startup.top,
+                L.btn_startup.right - L.btn_startup.left,
+                L.btn_startup.bottom - L.btn_startup.top);
+    place_child(hwnd, ID_REFRESH, L.btn_refresh.left, L.btn_refresh.top,
+                L.btn_refresh.right - L.btn_refresh.left,
+                L.btn_refresh.bottom - L.btn_refresh.top);
+    place_child(hwnd, ID_STATUS, L.status.left, L.status.top,
+                L.status.right - L.status.left, L.status.bottom - L.status.top);
     {
         const int combos[3] = { ID_MONITOR, ID_PRESET, ID_INPUT };
         for (i = 0; i < 3; i++) {
             HWND c = GetDlgItem(hwnd, combos[i]);
             if (!c)
                 continue;
-            SendMessageA(c, CB_SETITEMHEIGHT, (WPARAM)-1, S(26));
-            SendMessageA(c, CB_SETITEMHEIGHT, 0, S(32));
+            SendMessageA(c, CB_SETITEMHEIGHT, (WPARAM)-1, S(UI_MAIN_FIELD_H));
+            SendMessageA(c, CB_SETITEMHEIGHT, 0, S(UI_MAIN_COMBO_ITEM_H));
         }
     }
     for (i = 0; i < SLIDER_COUNT; i++)
         if (g_trackbars[i])
-            SendMessageA(g_trackbars[i], TBM_SETTHUMBLENGTH, S(20), 0);
+            SendMessageA(g_trackbars[i], TBM_SETTHUMBLENGTH, S(UI_MAIN_THUMB_LEN), 0);
     for (i = 0; i < SW_COUNT; i++)
         if (g_sw_trackbars[i])
-            SendMessageA(g_sw_trackbars[i], TBM_SETTHUMBLENGTH, S(20), 0);
+            SendMessageA(g_sw_trackbars[i], TBM_SETTHUMBLENGTH, S(UI_MAIN_THUMB_LEN), 0);
 }
 
 static void apply_main_fonts(HWND hwnd)
@@ -4520,7 +4862,7 @@ static void create_controls(HWND hwnd)
     }
 
     g_status = CreateWindowExA(0, "STATIC", "Starting...",
-                               WS_CHILD | WS_VISIBLE | SS_LEFT,
+                               WS_CHILD | WS_VISIBLE | SS_LEFT | SS_ENDELLIPSIS,
                                0, 0, 0, 0, hwnd, (HMENU)ID_STATUS, inst, NULL);
 
     layout_main_controls(hwnd);
@@ -4541,7 +4883,8 @@ static void sync_ui_scale(HWND anchor, int monitor_dpi, const RECT *suggested, i
     mon = anchor ? MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST) : NULL;
     monitor_work_area(mon, &work);
     g_monitor_dpi = monitor_dpi;
-    g_dpi = resolve_ui_dpi(g_monitor_dpi, work.right - work.left, work.bottom - work.top, 420, 760);
+    g_dpi = resolve_ui_dpi(g_monitor_dpi, work.right - work.left, work.bottom - work.top,
+                           UI_MAIN_W, UI_MAIN_H);
     changed = g_dpi != old_dpi;
     if (changed) {
         create_app_fonts();
@@ -4552,11 +4895,7 @@ static void sync_ui_scale(HWND anchor, int monitor_dpi, const RECT *suggested, i
     }
     if (g_main && IsWindow(g_main)) {
         style = (DWORD)GetWindowLongPtrA(g_main, GWL_STYLE) & ~WS_VISIBLE;
-        rc.left = 0;
-        rc.top = 0;
-        rc.right = S(420);
-        rc.bottom = S(760);
-        adjust_window_rect_for_dpi(&rc, style, g_monitor_dpi);
+        rc = window_rect_for_client_logical(UI_MAIN_W, UI_MAIN_H, g_dpi, style);
         {
             int ow = rc.right - rc.left, oh = rc.bottom - rc.top;
             if (GetWindowRect(g_main, &cur)) {
@@ -4581,15 +4920,15 @@ static void sync_ui_scale(HWND anchor, int monitor_dpi, const RECT *suggested, i
     }
     if (g_settings_hwnd && IsWindow(g_settings_hwnd)) {
         style = (DWORD)GetWindowLongPtrA(g_settings_hwnd, GWL_STYLE) & ~WS_VISIBLE;
-        rc.left = 0;
-        rc.top = 0;
-        rc.right = S(560);
-        rc.bottom = S(440);
-        adjust_window_rect_for_dpi(&rc, style, g_monitor_dpi);
+        rc = window_rect_for_client_logical(UI_SETTINGS_W, UI_SETTINGS_H, g_dpi, style);
         {
             int ow = rc.right - rc.left, oh = rc.bottom - rc.top;
-            int x = work.left + ((work.right - work.left) - ow) / 2;
-            int y = work.top + ((work.bottom - work.top) - oh) / 2;
+            int ww = work.right - work.left, wh = work.bottom - work.top;
+            int x, y;
+            if (ow > ww) ow = ww;
+            if (oh > wh) oh = wh;
+            x = work.left + (ww - ow) / 2;
+            y = work.top + (wh - oh) / 2;
             if (x < work.left) x = work.left;
             if (y < work.top) y = work.top;
             if (x + ow > work.right) x = work.right - ow;
@@ -4935,6 +5274,31 @@ static void ensure_shortcuts(void)
         ensure_shortcut(CSIDL_PROGRAMS);
 }
 
+/* Native Windows 11 error dialog (TaskDialogIndirect from comctl32 v6 via
+ * manifest), with MessageBoxW fallback if v6 common controls are unavailable. */
+static void ui_show_error(HWND owner, const wchar_t *title, const wchar_t *body)
+{
+    typedef HRESULT (WINAPI *PFN_TaskDialogIndirect)(const TASKDIALOGCONFIG *, int *, int *, BOOL *);
+    HMODULE comctl = GetModuleHandleA("comctl32.dll");
+    PFN_TaskDialogIndirect task_dialog = comctl
+        ? (PFN_TaskDialogIndirect)(void (*)(void))GetProcAddress(comctl, "TaskDialogIndirect")
+        : NULL;
+    if (task_dialog) {
+        TASKDIALOGCONFIG cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.cbSize = sizeof(cfg);
+        cfg.hwndParent = owner;
+        cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
+        cfg.pszWindowTitle = title;
+        cfg.pszMainIcon = TD_ERROR_ICON;
+        cfg.pszContent = body;
+        cfg.dwCommonButtons = TDCBF_OK_BUTTON;
+        if (SUCCEEDED(task_dialog(&cfg, NULL, NULL, NULL)))
+            return;
+    }
+    MessageBoxW(owner, body, title, MB_ICONERROR | MB_OK);
+}
+
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 {
     (void)prev;
@@ -4944,10 +5308,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     dev_apply_identity(dev_mode);
     if (g_dev && !dev_identity_valid()) {
         /* Fail closed: never fall back to the installed app's identity. */
-        MessageBoxA(NULL,
-                    "LightMonitor DEV could not resolve its isolated identity. "
-                    "Aborting instead of touching the installed app's data.",
-                    "LightMonitor DEV", MB_ICONERROR | MB_OK);
+        ui_show_error(NULL, L"LightMonitor DEV",
+                      L"LightMonitor DEV could not resolve its isolated identity. "
+                      L"Aborting instead of touching the installed app's data.");
         return 1;
     }
     if (cmdline && strstr(cmdline, "--apply-portable-update") != NULL) {
@@ -5035,7 +5398,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
             work.bottom = GetSystemMetrics(SM_CYSCREEN);
         }
         g_dpi = resolve_ui_dpi(g_monitor_dpi, work.right - work.left,
-                               work.bottom - work.top, 420, 760);
+                               work.bottom - work.top, UI_MAIN_W, UI_MAIN_H);
     }
     load_theme();
     create_app_fonts();
@@ -5046,18 +5409,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     InitCommonControlsEx(&icc);
 
     if (!load_api()) {
-        MessageBoxA(NULL,
-                    "Could not load the DDC/CI interface from dxva2.dll.\n\n"
-                    "LightMonitor requires Windows 10 or Windows 11 x64.",
-                    "LightMonitor", MB_ICONERROR | MB_OK);
+        ui_show_error(NULL, L"LightMonitor",
+                      L"Could not load the DDC/CI interface from dxva2.dll.\n\n"
+                      L"LightMonitor requires Windows 10 or Windows 11 x64.");
         return 1;
     }
     if (enumerate_monitors() == 0) {
-        MessageBoxA(NULL,
-                    "No physical monitors found.\n\n"
-                    "Check the display connection and System > DDC/CI = On "
-                    "in the monitor OSD menu.",
-                    "LightMonitor", MB_ICONERROR | MB_OK);
+        ui_show_error(NULL, L"LightMonitor",
+                      L"No physical monitors found.\n\n"
+                      L"Check the display connection and System > DDC/CI = On "
+                      L"in the monitor OSD menu.");
         return 1;
     }
     load_saved_monitor(&g_selected_mon);
@@ -5097,10 +5458,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     if (!RegisterClassA(&wc))
         return 1;
 
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
-                  WS_THICKFRAME | WS_CLIPCHILDREN;
-    RECT rc = { 0, 0, S(420), S(760) };
-    adjust_window_rect_for_dpi(&rc, style, g_monitor_dpi);
+    DWORD style = LM_MAIN_WINDOW_STYLE;
+    RECT rc = window_rect_for_client_logical(UI_MAIN_W, UI_MAIN_H, g_dpi, style);
 
     HWND hwnd = CreateWindowExA(0, wc.lpszClassName, title, style,
                                 CW_USEDEFAULT, CW_USEDEFAULT,

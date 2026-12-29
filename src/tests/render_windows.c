@@ -562,11 +562,11 @@ static BOOL fx_get_client_rect(HWND hwnd, RECT *rc)
         return TRUE;
     }
     if (hwnd == g_fx_main_hwnd) {
-        rc->left = 0; rc->top = 0; rc->right = S(420); rc->bottom = S(760);
+        rc->left = 0; rc->top = 0; rc->right = S(UI_MAIN_W); rc->bottom = S(UI_MAIN_H);
         return TRUE;
     }
     if (hwnd == g_fx_settings_hwnd) {
-        rc->left = 0; rc->top = 0; rc->right = S(560); rc->bottom = S(440);
+        rc->left = 0; rc->top = 0; rc->right = S(UI_SETTINGS_W); rc->bottom = S(UI_SETTINGS_H);
         return TRUE;
     }
     rc->left = rc->top = rc->right = rc->bottom = 0;
@@ -926,22 +926,22 @@ static int apply_case(const char *screen, const char *name)
 static int screen_w(const char *screen)
 {
     if (strcmp(screen, "main") == 0)
-        return S(420);
+        return S(UI_MAIN_W);
     if (strcmp(screen, "tray") == 0)
         return g_fake_flyout.width;
     if (strcmp(screen, "settings") == 0)
-        return S(560);
+        return S(UI_SETTINGS_W);
     return 0;
 }
 
 static int screen_h(const char *screen)
 {
     if (strcmp(screen, "main") == 0)
-        return S(760);
+        return S(UI_MAIN_H);
     if (strcmp(screen, "tray") == 0)
         return g_fake_flyout.height;
     if (strcmp(screen, "settings") == 0)
-        return S(440);
+        return S(UI_SETTINGS_H);
     return 0;
 }
 
@@ -982,62 +982,97 @@ static void fake_track_rects(int w, int h, int permille, RECT *th, RECT *ch)
 static void paint_main(HDC dc)
 {
     FAKE_MAIN *fm = &g_fake_main;
-    const int w = S(420), h = S(760);
-    paint_main_cards(dc, w, h);
+    const int w = S(UI_MAIN_W);
+    MAIN_LAYOUT L;
+    main_compute_layout(w, &L);
+    paint_main_cards(dc, w, S(UI_MAIN_H));
 
-    draw_static(dc, g_font_small, "Monitor (hardware)", S(28), S(20), S(220), S(18),
+    draw_static(dc, g_font_small, "Monitor (hardware)", L.head_hw.left, L.head_hw.top,
+                L.head_hw.right - L.head_hw.left, L.head_hw.bottom - L.head_hw.top,
                 DT_LEFT, T.text2);
-    draw_static(dc, g_font_small, "Driver (software)", S(28), S(398), S(220), S(18),
+    draw_static(dc, g_font_small, "Driver (software)", L.head_sw.left, L.head_sw.top,
+                L.head_sw.right - L.head_sw.left, L.head_sw.bottom - L.head_sw.top,
                 DT_LEFT, T.text2);
-    draw_static(dc, g_font, "Monitor", S(28), S(46), S(130), S(20), DT_LEFT, T.text);
+    draw_static(dc, g_font, "Monitor", L.lbl_mon.left, L.lbl_mon.top,
+                L.lbl_mon.right - L.lbl_mon.left, L.lbl_mon.bottom - L.lbl_mon.top,
+                DT_LEFT, T.text);
 
     for (int i = 0; i < SLIDER_COUNT; i++) {
-        const int y = 80 + i * 42;
         const COLORREF c = fm->hw_enabled[i] ? T.text : T.text2;
-        draw_static(dc, g_font, sliders[i].label, S(28), S(y), S(200), S(20), DT_LEFT, c);
-        draw_static(dc, g_font, fm->hw_text[i], S(342), S(y), S(50), S(20), DT_RIGHT, c);
         RECT th, ch;
-        fake_track_rects(S(372), S(22), fm->hw_val[i] * 10, &th, &ch);
-        paint_trackbar(dc, S(24), S(y + 20), S(372), S(22), th, ch, fm->hw_enabled[i],
-                       0, 0, 0);
+        int tw = L.hw_track[i].right - L.hw_track[i].left;
+        int thgt = L.hw_track[i].bottom - L.hw_track[i].top;
+        draw_static(dc, g_font, sliders[i].label, L.hw_label[i].left, L.hw_label[i].top,
+                    L.hw_label[i].right - L.hw_label[i].left,
+                    L.hw_label[i].bottom - L.hw_label[i].top, DT_LEFT, c);
+        draw_static(dc, g_font, fm->hw_text[i], L.hw_value[i].left, L.hw_value[i].top,
+                    L.hw_value[i].right - L.hw_value[i].left,
+                    L.hw_value[i].bottom - L.hw_value[i].top, DT_RIGHT, c);
+        fake_track_rects(tw, thgt, fm->hw_val[i] * 10, &th, &ch);
+        paint_trackbar(dc, L.hw_track[i].left, L.hw_track[i].top, tw, thgt, th, ch,
+                       fm->hw_enabled[i], 0, 0, 0);
     }
 
-    draw_static(dc, g_font, "Color preset", S(28), S(304), S(130), S(20), DT_LEFT,
-                fm->preset_enabled ? T.text : T.text2);
-    draw_static(dc, g_font, "Input", S(28), S(344), S(130), S(20), DT_LEFT,
-                fm->input_enabled ? T.text : T.text2);
-    paint_combo_box(dc, S(172), S(46), S(220), S(26), fm->monitor_text,
-                    fm->monitor_enabled, 0, 0);
-    paint_combo_box(dc, S(172), S(298), S(220), S(26), fm->preset_text,
-                    fm->preset_enabled, 0, 0);
-    paint_combo_box(dc, S(172), S(338), S(220), S(26), fm->input_text,
-                    fm->input_enabled, 0, 0);
+    draw_static(dc, g_font, "Color preset", L.lbl_preset.left, L.lbl_preset.top,
+                L.lbl_preset.right - L.lbl_preset.left, L.lbl_preset.bottom - L.lbl_preset.top,
+                DT_LEFT, fm->preset_enabled ? T.text : T.text2);
+    draw_static(dc, g_font, "Input", L.lbl_input.left, L.lbl_input.top,
+                L.lbl_input.right - L.lbl_input.left, L.lbl_input.bottom - L.lbl_input.top,
+                DT_LEFT, fm->input_enabled ? T.text : T.text2);
+    paint_combo_box(dc, L.combo_mon.left, L.combo_mon.top,
+                    L.combo_mon.right - L.combo_mon.left, L.combo_mon.bottom - L.combo_mon.top,
+                    fm->monitor_text, fm->monitor_enabled, 0, 0);
+    paint_combo_box(dc, L.combo_preset.left, L.combo_preset.top,
+                    L.combo_preset.right - L.combo_preset.left,
+                    L.combo_preset.bottom - L.combo_preset.top,
+                    fm->preset_text, fm->preset_enabled, 0, 0);
+    paint_combo_box(dc, L.combo_input.left, L.combo_input.top,
+                    L.combo_input.right - L.combo_input.left,
+                    L.combo_input.bottom - L.combo_input.top,
+                    fm->input_text, fm->input_enabled, 0, 0);
 
     for (int i = 0; i < SW_COUNT; i++) {
-        const int y = 432 + i * 42;
         const COLORREF c = fm->sw_enabled ? T.text : T.text2;
         char buf[16];
-        draw_static(dc, g_font, sw_sliders[i].label, S(28), S(y), S(200), S(20), DT_LEFT, c);
+        RECT th, ch;
+        int tw = L.sw_track[i].right - L.sw_track[i].left;
+        int thgt = L.sw_track[i].bottom - L.sw_track[i].top;
+        draw_static(dc, g_font, sw_sliders[i].label, L.sw_label[i].left, L.sw_label[i].top,
+                    L.sw_label[i].right - L.sw_label[i].left,
+                    L.sw_label[i].bottom - L.sw_label[i].top, DT_LEFT, c);
         if (i == SW_TEMP)
             wsprintfA(buf, "%d K", fm->sw_val[i]);
         else
             wsprintfA(buf, "%d", fm->sw_val[i]);
-        draw_static(dc, g_font, buf, S(332), S(y), S(60), S(20), DT_RIGHT, c);
+        draw_static(dc, g_font, buf, L.sw_value[i].left, L.sw_value[i].top,
+                    L.sw_value[i].right - L.sw_value[i].left,
+                    L.sw_value[i].bottom - L.sw_value[i].top, DT_RIGHT, c);
         const int range = sw_sliders[i].max - sw_sliders[i].min;
         const int permille = range > 0 ? (fm->sw_val[i] - sw_sliders[i].min) * 1000 / range : 0;
-        RECT th, ch;
-        fake_track_rects(S(372), S(22), permille, &th, &ch);
-        paint_trackbar(dc, S(24), S(y + 20), S(372), S(22), th, ch, fm->sw_enabled,
-                       0, 0, 0);
+        fake_track_rects(tw, thgt, permille, &th, &ch);
+        paint_trackbar(dc, L.sw_track[i].left, L.sw_track[i].top, tw, thgt, th, ch,
+                       fm->sw_enabled, 0, 0, 0);
     }
 
-    paint_draw_settings_button(dc, S(304), S(12), S(88), S(32), "Settings", 1, 0, 0);
-    paint_draw_button(dc, S(326), S(398), S(66), S(26), "Reset", fm->sw_enabled, 0, 0, 0);
-    paint_draw_startup(dc, S(28), S(676), S(244), S(26), "Start on startup (minimized)",
-                       fm->startup_checked, 0, 0);
-    paint_draw_button(dc, S(280), S(676), S(120), S(26), "Refresh", 1, 0, 0, 0);
-    draw_static(dc, g_font_small, fm->status, S(28), S(710), S(364), S(24), DT_LEFT | DT_END_ELLIPSIS,
-                T.text2);
+    paint_draw_ui_button(dc, L.btn_settings.left, L.btn_settings.top,
+                         L.btn_settings.right - L.btn_settings.left,
+                         L.btn_settings.bottom - L.btn_settings.top,
+                         "Settings", 1, 0, 0, 0);
+    paint_draw_ui_button(dc, L.btn_sw_reset.left, L.btn_sw_reset.top,
+                         L.btn_sw_reset.right - L.btn_sw_reset.left,
+                         L.btn_sw_reset.bottom - L.btn_sw_reset.top,
+                         "Reset", fm->sw_enabled, 0, 0, 0);
+    paint_draw_startup(dc, L.btn_startup.left, L.btn_startup.top,
+                       L.btn_startup.right - L.btn_startup.left,
+                       L.btn_startup.bottom - L.btn_startup.top,
+                       "Start on startup (minimized)", fm->startup_checked, 0, 0);
+    paint_draw_ui_button(dc, L.btn_refresh.left, L.btn_refresh.top,
+                         L.btn_refresh.right - L.btn_refresh.left,
+                         L.btn_refresh.bottom - L.btn_refresh.top,
+                         "Refresh", 1, 0, 0, 0);
+    draw_static(dc, g_font_small, fm->status, L.status.left, L.status.top,
+                L.status.right - L.status.left, L.status.bottom - L.status.top,
+                DT_LEFT | DT_END_ELLIPSIS, T.text2);
 }
 
 void paint_screen(HDC dc, const char *screen)
@@ -1051,7 +1086,7 @@ void paint_screen(HDC dc, const char *screen)
         return;
     }
     if (strcmp(screen, "settings") == 0) {
-        settings_paint(dc, S(560), S(440), &g_fake_settings);
+        settings_paint(dc, S(UI_SETTINGS_W), S(UI_SETTINGS_H), &g_fake_settings);
         return;
     }
 }
@@ -1225,23 +1260,40 @@ static int check_text_regions(const DIB_DC *d, const char *screen)
     const uint32_t c2 = ((uint32_t)GetRValue(T.text2) << 16) |
                         ((uint32_t)GetGValue(T.text2) << 8) | GetBValue(T.text2);
     if (strcmp(screen, "main") == 0) {
-        r[n++] = scaled_rect(28, 20, 220, 18);   /* Monitor (hardware) */
-        r[n++] = scaled_rect(28, 46, 130, 20);   /* Monitor */
-        r[n++] = scaled_rect(183, 46, 179, 26);  /* monitor combo text */
-        r[n++] = scaled_rect(28, 80, 200, 20);   /* Brightness */
-        r[n++] = scaled_rect(28, 304, 130, 20);  /* Color preset */
-        r[n++] = scaled_rect(28, 432, 200, 20);  /* Color temperature */
-        r[n++] = scaled_rect(60, 676, 212, 26);  /* startup label */
-        r[n++] = scaled_rect(28, 710, 364, 24);  /* status */
-        r[n++] = scaled_rect(304, 12, 88, 32);   /* Settings button */
+        r[n++] = scaled_rect(28, 24, 268, 32);   /* Monitor (hardware) */
+        r[n++] = scaled_rect(28, 64, 130, 26);   /* Monitor */
+        r[n++] = scaled_rect(183, 64, 179, 26);  /* monitor combo text */
+        r[n++] = scaled_rect(28, 98, 200, 20);   /* Brightness */
+        r[n++] = scaled_rect(28, 342, 130, 26);  /* Color preset */
+        r[n++] = scaled_rect(28, 478, 200, 20);  /* Color temperature */
+        r[n++] = scaled_rect(58, 750, 212, 32);  /* startup label */
+        r[n++] = scaled_rect(28, 786, 364, 18);  /* status */
+        r[n++] = scaled_rect(304, 24, 88, 32);   /* Settings button */
     } else if (strcmp(screen, "settings") == 0) {
-        r[n++] = scaled_rect(32, 8, 220, 34);    /* Settings title */
-        r[n++] = scaled_rect(44, 86, 200, 16);   /* Device readiness label */
-        r[n++] = scaled_rect(194, 134, 300, 24); /* device row value */
-        r[n++] = scaled_rect(44, 282, 200, 16);  /* Updates label */
-        r[n++] = scaled_rect(44, 322, 300, 16);  /* update detail */
-        r[n++] = scaled_rect(340, 358, 176, 32); /* adaptive update button */
-        r[n++] = scaled_rect(432, 23, 96, 30);   /* Close button */
+        SETTINGS_UI tmp;
+        const int left = S(UI_CARD_X + UI_CARD_INSET);
+        const int right = d->w - S(UI_CARD_X + UI_CARD_INSET);
+        const int pad_y = S(UI_SETTINGS_CARD_PAD_Y);
+        const int title_h = S(UI_TITLE_ROW_H);
+        int summary_top, detail_top;
+        settings_layout(&tmp, d->w, d->h);
+        r[n++] = (RECT){ left, tmp.rc_header_card.top + pad_y,
+                         tmp.rc_close.left - S(UI_TITLE_BUTTON_GAP),
+                         tmp.rc_header_card.top + pad_y + S(UI_HEADER_TITLE_H) };
+        r[n++] = (RECT){ left, tmp.rc_device_card.top + pad_y,
+                         tmp.rc_refresh.left - S(UI_TITLE_BUTTON_GAP),
+                         tmp.rc_device_card.top + pad_y + title_h };
+        summary_top = tmp.rc_device_card.top + pad_y + title_h + S(UI_TITLE_GAP) +
+                      S(UI_BODY_LINE_H) + S(UI_LINE_GAP);
+        r[n++] = (RECT){ left + S(150), summary_top, right, summary_top + S(UI_ROW_H) };
+        r[n++] = (RECT){ left, tmp.rc_update_card.top + pad_y,
+                         tmp.rc_update.left - S(UI_TITLE_BUTTON_GAP),
+                         tmp.rc_update_card.top + pad_y + title_h };
+        detail_top = tmp.rc_update_card.top + pad_y + title_h + S(UI_TITLE_GAP) +
+                     S(UI_BODY_LINE_H) + S(UI_LINE_GAP);
+        r[n++] = (RECT){ left, detail_top, right, detail_top + S(UI_SMALL_LINE_H) };
+        r[n++] = tmp.rc_update; /* adaptive update button, title row */
+        r[n++] = tmp.rc_close;  /* Close button */
     } else {
         r[n++] = tray_shift_rect(&g_fake_flyout, scaled_rect(56, 15, 244, 20)); /* header */
         r[n++] = tray_shift_rect(&g_fake_flyout, scaled_rect(14, 33, 286, 15)); /* version */
@@ -1299,6 +1351,203 @@ static int init_fake_state(int dark, int dpi)
     return 1;
 }
 
+static int main_layout_geometry_ok(int w)
+{
+    MAIN_LAYOUT L;
+    const int pad = S(UI_CARD_PAD_Y);
+    const int gap = S(UI_CARD_GAP);
+    const int btn_inset = S(UI_BUTTON_CARD_INSET);
+    const int title_h = S(UI_TITLE_ROW_H);
+    const int card_l = S(UI_MAIN_CARD_X), card_r = w - card_l;
+    const int content_l = card_l + S(UI_MAIN_CARD_INSET_X);
+    const int content_r = card_r - S(UI_MAIN_CARD_INSET_X);
+    main_compute_layout(w, &L);
+    if (L.card_hw.left != card_l || L.card_hw.right != card_r ||
+        L.card_sw.left != card_l || L.card_sw.right != card_r ||
+        L.card_footer.left != card_l || L.card_footer.right != card_r)
+        return 0;
+    if (L.card_hw.top != gap ||
+        L.card_sw.top - L.card_hw.bottom != gap ||
+        L.card_footer.top - L.card_sw.bottom != gap ||
+        L.card_footer.bottom != S(UI_MAIN_H) - gap)
+        return 0;
+    if (L.card_hw.bottom - L.card_hw.top != S(UI_MAIN_HW_CARD_H) ||
+        L.card_sw.bottom - L.card_sw.top != S(UI_MAIN_SW_CARD_H) ||
+        L.card_footer.bottom - L.card_footer.top != S(UI_MAIN_FOOTER_CARD_H))
+        return 0;
+    if (L.head_hw.top - L.card_hw.top != pad ||
+        L.btn_settings.top - L.card_hw.top != pad ||
+        L.head_sw.top - L.card_sw.top != pad ||
+        L.btn_sw_reset.top - L.card_sw.top != pad ||
+        L.btn_startup.top - L.card_footer.top != pad ||
+        L.card_hw.bottom - L.combo_input.bottom != pad ||
+        L.card_sw.bottom - L.sw_track[SW_COUNT - 1].bottom != pad ||
+        L.card_footer.bottom - L.status.bottom != pad)
+        return 0;
+    if (L.head_hw.bottom - L.head_hw.top != title_h ||
+        L.head_sw.bottom - L.head_sw.top != title_h ||
+        L.btn_settings.bottom - L.btn_settings.top != S(UI_BUTTON_H) ||
+        L.btn_sw_reset.bottom - L.btn_sw_reset.top != S(UI_BUTTON_H) ||
+        L.btn_settings.right != L.card_hw.right - btn_inset ||
+        L.btn_sw_reset.right != L.card_sw.right - btn_inset ||
+        L.btn_settings.right != L.btn_sw_reset.right ||
+        L.btn_settings.bottom - L.btn_settings.top !=
+            L.btn_sw_reset.bottom - L.btn_sw_reset.top)
+        return 0;
+    if (L.btn_settings.left < content_l ||
+        L.btn_settings.right - L.btn_settings.left <
+            ui_text_width(g_font, "Settings") + S(2 * UI_BUTTON_PAD_X) ||
+        L.btn_sw_reset.right - L.btn_sw_reset.left <
+            ui_text_width(g_font, "Reset") + S(2 * UI_BUTTON_PAD_X))
+        return 0;
+    if (L.lbl_mon.top - L.head_hw.bottom != S(UI_TITLE_GAP) ||
+        L.sw_label[0].top - L.head_sw.bottom != S(UI_TITLE_GAP) ||
+        L.hw_label[0].top - L.lbl_mon.bottom != S(UI_MAIN_GROUP_GAP) ||
+        L.lbl_preset.top - L.hw_track[SLIDER_COUNT - 1].bottom != S(UI_MAIN_GROUP_GAP) ||
+        L.lbl_input.top - L.lbl_preset.bottom != S(UI_MAIN_GROUP_GAP) ||
+        L.status.top - L.btn_startup.bottom != S(UI_LINE_GAP) ||
+        L.btn_refresh.right != content_r || L.status.right != content_r)
+        return 0;
+    for (int i = 0; i < SLIDER_COUNT; ++i) {
+        if (L.hw_track[i].top - L.hw_label[i].bottom != S(UI_MAIN_LABEL_CONTROL_GAP))
+            return 0;
+        if (i > 0 && L.hw_label[i].top - L.hw_label[i - 1].top !=
+                     S(UI_MAIN_SLIDER_ROW_H + UI_MAIN_SLIDER_GAP))
+            return 0;
+    }
+    for (int i = 0; i < SW_COUNT; ++i) {
+        if (L.sw_track[i].top - L.sw_label[i].bottom != S(UI_MAIN_LABEL_CONTROL_GAP))
+            return 0;
+        if (i > 0 && L.sw_label[i].top - L.sw_label[i - 1].top !=
+                     S(UI_MAIN_SLIDER_ROW_H + UI_MAIN_SLIDER_GAP))
+            return 0;
+    }
+    return 1;
+}
+
+static int settings_update_geometry_ok(int w)
+{
+    static const struct { int state, available, cancel, installable; } cases[] = {
+        { SET_UPD_IDLE, 0, 0, 0 },        /* Check for updates */
+        { SET_UPD_CHECKING, 0, 0, 0 },    /* Checking... */
+        { SET_UPD_UP_TO_DATE, 0, 0, 0 },
+        { SET_UPD_AVAILABLE, 1, 0, 1 },   /* Download & install */
+        { SET_UPD_DOWNLOADING, 1, 1, 1 }, /* Canceling... */
+        { SET_UPD_DOWNLOADING, 1, 0, 1 }, /* Cancel download */
+        { SET_UPD_VERIFYING, 1, 0, 1 },
+        { SET_UPD_INSTALLING, 1, 0, 1 },  /* Installing... */
+        { SET_UPD_DONE, 1, 0, 1 },        /* Update installed */
+        { SET_UPD_ERROR, 0, 0, 0 }       /* Retry check */
+    };
+    const int expected_right = w - S(UI_BUTTON_RIGHT_INSET);
+    const int pad_y = S(UI_SETTINGS_CARD_PAD_Y);
+    const int gap = S(UI_CARD_GAP);
+    const int content_left = S(UI_CARD_X + UI_CARD_INSET);
+    const int content_right = w - S(UI_CARD_X + UI_CARD_INSET);
+    const int button_w = settings_button_width();
+    const int title_h = S(UI_TITLE_ROW_H);
+    const int button_h = S(UI_BUTTON_H);
+    const int close_top_expected = S(UI_HEADER_Y) + pad_y +
+                                   (S(UI_HEADER_CONTENT_H) - button_h) / 2;
+    RECT first = { 0, 0, 0, 0 };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        SETTINGS_UI s;
+        const int progress = cases[i].state == SET_UPD_DOWNLOADING ||
+                             cases[i].state == SET_UPD_VERIFYING ||
+                             cases[i].state == SET_UPD_INSTALLING;
+        const int update_h = S(progress ? UI_UPDATE_CARD_PROGRESS_H : UI_UPDATE_CARD_H);
+        memset(&s, 0, sizeof(s));
+        s.state = cases[i].state;
+        s.update_available = cases[i].available;
+        s.cancel_requested = cases[i].cancel;
+        s.release.has_setup = cases[i].installable;
+        settings_layout(&s, w, S(UI_SETTINGS_H));
+        /* Same button width/height/right edge; Close/Refresh/Update share one grid. */
+        if (expected_right != content_right ||
+            s.rc_update.right != expected_right || s.rc_close.right != expected_right ||
+            s.rc_refresh.right != expected_right ||
+            s.rc_update.right - s.rc_update.left != button_w ||
+            s.rc_refresh.right - s.rc_refresh.left != button_w ||
+            s.rc_close.right - s.rc_close.left != button_w ||
+            s.rc_update.bottom - s.rc_update.top != button_h ||
+            s.rc_refresh.bottom - s.rc_refresh.top != button_h ||
+            s.rc_close.bottom - s.rc_close.top != button_h)
+            return 0;
+        /* Section buttons centered on their title row; Close centered in the header block. */
+        if (s.rc_refresh.top != s.rc_device_card.top + pad_y ||
+            s.rc_update.top != s.rc_update_card.top + pad_y ||
+            s.rc_refresh.top + s.rc_refresh.bottom !=
+                2 * (s.rc_device_card.top + pad_y) + title_h ||
+            s.rc_update.top + s.rc_update.bottom !=
+                2 * (s.rc_update_card.top + pad_y) + title_h ||
+            s.rc_close.top != close_top_expected)
+            return 0;
+        /* Card margins 16 all around, 12 gap between cards, card heights from content. */
+        if (s.rc_header_card.left != S(UI_CARD_X) || s.rc_header_card.right != w - S(UI_CARD_X) ||
+            s.rc_device_card.left != s.rc_header_card.left ||
+            s.rc_device_card.right != s.rc_header_card.right ||
+            s.rc_update_card.left != s.rc_header_card.left ||
+            s.rc_update_card.right != s.rc_header_card.right ||
+            s.rc_header_card.top != S(UI_SETTINGS_PAD) ||
+            s.rc_header_card.bottom - s.rc_header_card.top != S(UI_HEADER_CARD_H) ||
+            s.rc_device_card.top - s.rc_header_card.bottom != gap ||
+            s.rc_update_card.top - s.rc_device_card.bottom != gap ||
+            s.rc_device_card.bottom - s.rc_device_card.top != S(UI_DEVICE_CARD_H) ||
+            s.rc_update_card.bottom - s.rc_update_card.top != update_h)
+            return 0;
+        /* Shared inner padding 16: all titles/body start at the same content x. */
+        if (content_left != s.rc_header_card.left + S(UI_CARD_INSET) ||
+            content_right != s.rc_header_card.right - S(UI_CARD_INSET) ||
+            content_left != s.rc_device_card.left + S(UI_CARD_INSET) ||
+            content_left != s.rc_update_card.left + S(UI_CARD_INSET))
+            return 0;
+        /* Readiness rows: same height, same x insets, icon/label/value on one axis. */
+        if (s.rc_rows[0].top != s.rc_device_card.top + pad_y + title_h + S(UI_TITLE_GAP) +
+                                 S(UI_BODY_LINE_H) + S(UI_LINE_GAP))
+            return 0;
+        for (int r = 0; r < 4; ++r) {
+            if (s.rc_rows[r].left != content_left || s.rc_rows[r].right != content_right ||
+                s.rc_rows[r].bottom - s.rc_rows[r].top != S(UI_ROW_H))
+                return 0;
+            if (r > 0 && s.rc_rows[r].top - s.rc_rows[r - 1].top != S(UI_ROW_H))
+                return 0;
+        }
+        if (s.rc_rows[3].bottom + S(UI_LINE_GAP) + S(UI_SMALL_LINE_H) + pad_y !=
+            s.rc_device_card.bottom)
+            return 0;
+        /* Updates card compacts to content; progress bar shares card content insets. */
+        if (progress) {
+            if (s.rc_progress.left != content_left || s.rc_progress.right != content_right ||
+                s.rc_progress.bottom - s.rc_progress.top != S(UI_PROGRESS_H) ||
+                s.rc_update_card.bottom - s.rc_progress.bottom != pad_y ||
+                s.rc_update_card.bottom + S(UI_SETTINGS_PAD) != S(UI_SETTINGS_H))
+                return 0;
+        } else if (s.rc_progress.left != s.rc_progress.right ||
+                   s.rc_progress.top != s.rc_progress.bottom) {
+            return 0;
+        }
+        /* All adaptive labels/states keep the exact same anchored button rect. */
+        if (i == 0)
+            first = s.rc_update;
+        else if (s.rc_update.left != first.left || s.rc_update.top != first.top ||
+                 s.rc_update.right != first.right || s.rc_update.bottom != first.bottom)
+            return 0;
+    }
+    /* Shared width fits every label with UI_BUTTON_PAD_X on both sides. */
+    {
+        static const char *const labels[] = {
+            "Check for updates", "Download & install", "Refresh check", "Close",
+            "Retry check", "Checking...", "Cancel download", "Canceling...",
+            "Installing...", "Update installed"
+        };
+        for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i) {
+            if (button_w < ui_text_width(g_font, labels[i]) + S(2 * UI_BUTTON_PAD_X))
+                return 0;
+        }
+    }
+    return 1;
+}
+
 static int run_one(const char *out_dir, const char *screen, const char *name, int dark, int dpi)
 {
     DIB_DC d;
@@ -1328,6 +1577,14 @@ static int run_one(const char *out_dir, const char *screen, const char *name, in
     h = screen_h(screen);
     if (w <= 0 || h <= 0) {
         printf("RENDER_FAIL bad size %s\n", screen);
+        return 1;
+    }
+    if (strcmp(screen, "main") == 0 && !main_layout_geometry_ok(w)) {
+        printf("RENDER_FAIL main window card/button geometry mismatch\n");
+        return 1;
+    }
+    if (strcmp(screen, "settings") == 0 && !settings_update_geometry_ok(w)) {
+        printf("RENDER_FAIL settings update button not right-anchored with shared inset\n");
         return 1;
     }
     if (!dib_create(&d, w, h, T.bg)) {
@@ -1781,7 +2038,8 @@ static int flow_main_hw(const char *outdir, const char *flow)
           fx_enabled(g_trackbars[0]) && fx_enabled(g_values[0]) &&
           fx_enabled(fx_get_dlg_item(g_fx_main_hwnd, ID_PRESET)) &&
           fx_enabled(fx_get_dlg_item(g_fx_main_hwnd, ID_INPUT)) &&
-          fx_text_is(g_fx_main_hwnd, "LightMonitor - FakeMon 27 4K UHD (DEV)"));
+          fx_text_is(g_fx_main_hwnd, "LightMonitor - FakeMon 27 4K UHD (DEV)") &&
+          main_layout_geometry_ok(S(UI_MAIN_W)));
     flow_drag_hw(0, 95);
     FSTEP("main", 2, "brightness drag preview 95: label + pending timer, fake VCP 80",
           fx_pos(g_trackbars[0]) == 95 && fx_text_is(g_values[0], "95") && g_dirty[0] == 1 &&
@@ -2458,7 +2716,7 @@ static int flow_settings_hover(int action)
               : action == SET_ACT_UPDATE ? &g_settings.rc_update
                                          : &g_settings.rc_close;
     POINT p;
-    settings_layout(&g_settings, S(560), S(440));
+    settings_layout(&g_settings, S(UI_SETTINGS_W), S(UI_SETTINGS_H));
     p.x = (r->left + r->right) / 2;
     p.y = (r->top + r->bottom) / 2;
     settings_wnd_proc(g_fx_settings_hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(p.x, p.y));
@@ -2472,7 +2730,7 @@ static int flow_settings_click(int action)
                                          : &g_settings.rc_close;
     POINT p;
     int hovered = flow_settings_hover(action);
-    settings_layout(&g_settings, S(560), S(440));
+    settings_layout(&g_settings, S(UI_SETTINGS_W), S(UI_SETTINGS_H));
     p.x = (r->left + r->right) / 2;
     p.y = (r->top + r->bottom) / 2;
     settings_wnd_proc(g_fx_settings_hwnd, WM_LBUTTONDOWN, 1, MAKELPARAM(p.x, p.y));
@@ -2587,6 +2845,8 @@ static int flow_settings_updater(const char *outdir, const char *flow)
           updater_dev_mode() == 1 && g_settings.state == SET_UPD_ERROR &&
           (strstr(g_settings.detail, "DEV") != NULL ||
            strstr(g_settings.detail, "disabled") != NULL));
+    FSTEP("settings", 9, "Update button right edge matches Close/Refresh inset and stays anchored across states",
+          settings_update_geometry_ok(S(UI_SETTINGS_W)));
     if (settings_update_dir(updir, sizeof(updir))) {
         settings_clean_updates_dir(updir);
         RemoveDirectoryA(updir);

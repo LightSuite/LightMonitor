@@ -3,6 +3,14 @@
 Extends global (`~/.config/opencode/AGENTS.md`) and workspace (`windows_tools/AGENTS.md`).
 Read `docs/agents/memory.md` first and update it at task close.
 
+## UI look (mandatory)
+
+**UI look**: read `windows_tools/UI-STANDARD.md` before any UI edit; it overrides older style wording.
+Known visual gaps (seen in screenshots; some captures were mid-edit: confirm in code, delete the line if already fixed, fix only when that view is in scope):
+- Settings has both caption X and a `Close` button: remove `Close`.
+- Settings bottom margin must equal the side margins.
+- `Start on startup` is a checkbox: use a toggle.
+
 ## Purpose and architecture
 
 - Portable Win32 GUI + CLI for physical monitors via DDC/CI (VESA MCCS) with `dxva2.dll`
@@ -27,7 +35,7 @@ Read `docs/agents/memory.md` first and update it at task close.
   link `-static -static-libgcc -static-libstdc++`; build guard rejects dynamic
   libwinpthread/libgcc/libstdc++ imports.
 - Full build runs `build\LightMonitor-tests.exe` and fails unless it prints
-  `TESTS_OK passed=12`; ends `BUILD_OK`.
+  `TESTS_OK passed=13`; ends `BUILD_OK`.
 - Outputs: `build\LightMonitor.exe`, `LightMonitor-DEV.exe`, `LightMonitor-cli.exe`,
   `LightMonitor-tests.exe`, `test_render.exe`, `LightMonitorSetup.exe`.
 - Harness (`build\test_render.exe`, fake backend/state, no real DDC/magnification/registry):
