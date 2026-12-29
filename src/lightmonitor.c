@@ -4316,7 +4316,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (!apply_software_color(-1))
             software_color_controls_available(hwnd, 0);
         if (!g_dev) {
-            SetTimer(hwnd, TIMER_LINK, 300, NULL);
+            SetTimer(hwnd, TIMER_LINK, 150, NULL);
             link_tick(hwnd);
         }
         return 0;
@@ -4366,10 +4366,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (g_dev)
                 return 0;
             link_tick(hwnd);
-            /* Poll commands every 300 ms while visible, but only once a
-               second while hidden in the tray; the state publish itself
-               is dirty-checked with a slow heartbeat in lightlink.c. */
-            SetTimer(hwnd, TIMER_LINK, IsWindowVisible(hwnd) ? 300 : 1000, NULL);
+            /* Poll commands every 150 ms while visible, and 250 ms while
+               hidden in the tray so hub actions still feel immediate; the
+               state publish itself is dirty-checked with a slow heartbeat
+               in lightlink.c. */
+            SetTimer(hwnd, TIMER_LINK, IsWindowVisible(hwnd) ? 150 : 250, NULL);
             return 0;
         }
         if (wp == TIMER_TRAY_CLICK) {
