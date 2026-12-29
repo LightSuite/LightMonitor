@@ -303,7 +303,7 @@ static THEME   T;
 static int     g_dark;
 static int     g_dpi = 96;
 static HFONT   g_font, g_font_strong, g_font_small, g_font_icon, g_font_icon_small;
-static HFONT   g_font_header, g_font_small_ui, g_font_small_strong, g_font_button;
+static HFONT   g_font_header, g_font_small_ui, g_font_small_strong;
 static HBRUSH  g_bg_brush, g_card_brush;
 static WNDPROC g_track_proc, g_combo_proc, g_button_proc;
 
@@ -427,8 +427,8 @@ static HFONT make_font(int px, const char *face)
     return make_font_weight(px, FW_NORMAL, face);
 }
 
-/* Centralized LightAPO-aligned typography roles: 26 display header, 14 body/
- * title, 11 small/small-strong, 13 button and 12/16 MDL2 icons. */
+/* Centralized typography roles: 26 display header, 14 body/title/button,
+ * 11 small/small-strong and 12/16 MDL2 icons. */
 static void create_app_fonts(void)
 {
     g_font = make_font(14, "Segoe UI Variable Text");
@@ -439,7 +439,6 @@ static void create_app_fonts(void)
     g_font_header = make_font_weight(26, FW_SEMIBOLD, "Segoe UI Variable Display");
     g_font_small_ui = make_font_weight(11, FW_NORMAL, "Segoe UI Variable Small");
     g_font_small_strong = make_font_weight(11, FW_SEMIBOLD, "Segoe UI Variable Small");
-    g_font_button = make_font_weight(13, FW_SEMIBOLD, "Segoe UI Variable Text");
 }
 
 /* Off-screen surface with direct pixel access, for flicker-free smooth shapes.
@@ -574,14 +573,15 @@ static void canvas_text_font(CANVAS *c, HFONT font, const char *s, RECT rc, UINT
 }
 
 /* Shared plain-button and card primitives used by Settings and the main
- * Settings button: LightAPO radii, control colors and button font. */
+ * Settings button: LightAPO radii, control colors and the canonical app
+ * button font (g_font, same as every main-window button). */
 static void ui_draw_button(CANVAS *c, RECT r, const char *label, int enabled, int pressed, int hot)
 {
     COLORREF fill = !enabled ? T.control
                              : (pressed && hot ? T.control_pressed
                                                : hot ? T.control_hover : T.control);
     boxed(c, r.left, r.top, r.right, r.bottom, S(UI_CONTROL_RADIUS), fill, T.control_border);
-    canvas_text_font(c, g_font_button, label, r, DT_CENTER, enabled ? T.text : T.text2);
+    canvas_text_font(c, g_font, label, r, DT_CENTER, enabled ? T.text : T.text2);
 }
 
 static void ui_draw_card(CANVAS *c, int l, int t, int r, int b)

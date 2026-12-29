@@ -1292,7 +1292,7 @@ static int init_fake_state(int dark, int dpi)
     load_theme_mode(dark);
     create_app_fonts();
     if (!g_font || !g_font_strong || !g_font_small || !g_font_icon || !g_font_icon_small ||
-        !g_font_header || !g_font_small_ui || !g_font_small_strong || !g_font_button) {
+        !g_font_header || !g_font_small_ui || !g_font_small_strong) {
         printf("RENDER_FAIL fonts\n");
         return 0;
     }

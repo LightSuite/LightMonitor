@@ -77,7 +77,7 @@ Counts: 36 rows — probado 27, falla 0, no cubrible 8, pendiente 1.
 
 - Settings window follows the LightAPO visual standard: centralized THEME tokens
   (`card_border/control_border/control_hover/control_pressed/good/warn/bad`) and font roles
-  (26 display header, 14 body/title, 11 small/small-strong, 13 semibold button, 12 MDL2 icons),
+  (26 display header, 14 body/title/button shared with main-window buttons, 11 small/small-strong, 12 MDL2 icons),
   16px outer card inset / 28px card padding, 8px card radius, 4px control radius, shared
   32px plain buttons and header 30px Close; rendered in `settings/ready,no-monitor,downloading,
   up-to-date` to check layout, ellipsis, progress bar and severity colors at 96/144 DPI light/dark.
