@@ -689,6 +689,20 @@ static int test_settings_update_flow(void)
     return ok;
 }
 
+static int test_ui_scale(void)
+{
+    int ok = 1;
+    EXPECT(resolve_ui_dpi(96, 1920, 1040, 420, 760) == 96);
+    EXPECT(resolve_ui_dpi(96, 2560, 1400, 420, 760) == 129);
+    EXPECT(resolve_ui_dpi(96, 3840, 2120, 420, 760) == 196);
+    EXPECT(resolve_ui_dpi(144, 3840, 2120, 420, 760) == 196);
+    EXPECT(resolve_ui_dpi(240, 2560, 1400, 420, 760) == 155);
+    EXPECT(resolve_ui_dpi(96, 1366, 728, 420, 760) == 82);
+    EXPECT(resolve_ui_dpi(0, 1920, 1040, 420, 760) == 96);
+    EXPECT(resolve_ui_dpi(120, 0, 0, 420, 760) == 120);
+    return ok;
+}
+
 typedef struct {
     const char *name;
     int (*fn)(void);
@@ -708,6 +722,7 @@ int main(void)
         { "updater_verify", test_updater_verify },
         { "settings_readiness", test_settings_readiness },
         { "settings_update", test_settings_update_flow },
+        { "ui_scale",       test_ui_scale },
     };
     int failed = 0;
     const int n = (int)(sizeof(tests) / sizeof(tests[0]));

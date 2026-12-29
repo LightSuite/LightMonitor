@@ -81,6 +81,11 @@ enum {
     ID_TRAY_SHOW_MINI = 150,
     ID_TRAY_SETTINGS = 151,
     ID_SETTINGS = 160,
+    ID_LBL_MON = 170,
+    ID_LBL_PRESET,
+    ID_LBL_INPUT,
+    ID_LBL_HW_BASE = 180,
+    ID_LBL_SW_BASE = 190,
     ID_STATUS = 201,
     ID_VALUE_BASE = 301,
     TIMER_APPLY = 1,
@@ -308,6 +313,7 @@ enum {
 static THEME   T;
 static int     g_dark;
 static int     g_dpi = 96;
+static int     g_monitor_dpi = 96;
 static HFONT   g_font, g_font_strong, g_font_small, g_font_icon, g_font_icon_small;
 static HFONT   g_font_header, g_font_small_ui, g_font_small_strong;
 static HBRUSH  g_bg_brush, g_card_brush;
@@ -315,9 +321,35 @@ static WNDPROC g_track_proc, g_combo_proc, g_button_proc;
 
 static int startup_is_enabled(void);
 static void settings_open(HWND owner);
+static void sync_ui_scale(HWND anchor, int monitor_dpi, const RECT *suggested, int recenter);
 static COLORREF mix_color(COLORREF a, COLORREF b, double t);
 
 static int S(int v) { return MulDiv(v, g_dpi, 96); }
+
+/* Resolution-aware UI scale: 1080p work area (1040 px) is the 96 DPI design
+ * baseline; grow with screen resolution above Windows scaling, then clamp so
+ * the caption plus logical content height fits 96% of the work area. */
+static int resolve_ui_dpi(int monitor_dpi, int work_w, int work_h, int logical_w, int logical_h)
+{
+    if (monitor_dpi <= 0)
+        monitor_dpi = 96;
+    if (work_w <= 0 || work_h <= 0 || logical_w <= 0 || logical_h <= 0)
+        return monitor_dpi;
+    double mdpi = (double)monitor_dpi;
+    double res_dpi = 96.0 * (double)work_h / 1040.0;
+    double dpi = res_dpi > mdpi ? res_dpi : mdpi;
+    double caption = 48.0 * mdpi / 96.0;
+    double max_content = (double)work_h * 0.96 - caption;
+    double fit = 96.0 * max_content / (double)logical_h;
+    if (fit > 0.0 && fit < dpi)
+        dpi = fit;
+    if (dpi < 48.0) dpi = 48.0;
+    if (dpi > 240.0) dpi = 240.0;
+    {
+        int out = (int)floor(dpi + 0.5);
+        return out > 1 ? out : 1;
+    }
+}
 
 static void dpi_enable(void)
 {
@@ -435,8 +467,22 @@ static HFONT make_font(int px, const char *face)
 
 /* Centralized typography roles: 26 display header, 14 body/title/button,
  * 11 small/small-strong and 12/16 MDL2 icons. */
+static void destroy_app_fonts(void)
+{
+    HFONT *all[] = { &g_font, &g_font_strong, &g_font_small, &g_font_icon, &g_font_icon_small,
+                     &g_font_header, &g_font_small_ui, &g_font_small_strong };
+    size_t i;
+    for (i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
+        if (*all[i]) {
+            DeleteObject(*all[i]);
+            *all[i] = NULL;
+        }
+    }
+}
+
 static void create_app_fonts(void)
 {
+    destroy_app_fonts();
     g_font = make_font(14, "Segoe UI Variable Text");
     g_font_strong = make_font_weight(14, FW_SEMIBOLD, "Segoe UI Variable Text");
     g_font_small = make_font(12, "Segoe UI Variable Small");
@@ -2099,6 +2145,63 @@ static int get_taskbar_work_area(RECT *work)
     return 0;
 }
 
+static void monitor_work_area(HMONITOR mon, RECT *work)
+{
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoA(mon, &mi)) {
+        *work = mi.rcWork;
+        return;
+    }
+    if (!SystemParametersInfoA(SPI_GETWORKAREA, 0, work, 0)) {
+        work->left = 0;
+        work->top = 0;
+        work->right = GetSystemMetrics(SM_CXSCREEN);
+        work->bottom = GetSystemMetrics(SM_CYSCREEN);
+    }
+}
+
+static void adjust_window_rect_for_dpi(RECT *rc, DWORD style, int dpi)
+{
+    typedef BOOL (WINAPI *PFN)(LPRECT, DWORD, BOOL, DWORD, UINT);
+    static PFN fn;
+    static int tried;
+    if (!tried) {
+        tried = 1;
+        HMODULE user = GetModuleHandleA("user32.dll");
+        if (user)
+            fn = (PFN)(void (*)(void))GetProcAddress(user, "AdjustWindowRectExForDpi");
+    }
+    if (fn) {
+        fn(rc, style, FALSE, 0, (UINT)dpi);
+        return;
+    }
+    AdjustWindowRect(rc, style, FALSE);
+}
+
+static int window_monitor_dpi(HWND hwnd)
+{
+    typedef UINT (WINAPI *PFN)(HWND);
+    static PFN fn;
+    static int tried;
+    int d = 0;
+    if (!tried) {
+        tried = 1;
+        HMODULE user = GetModuleHandleA("user32.dll");
+        if (user)
+            fn = (PFN)(void (*)(void))GetProcAddress(user, "GetDpiForWindow");
+    }
+    if (fn && hwnd)
+        d = (int)fn(hwnd);
+    if (d <= 0) {
+        HDC dc = GetDC(NULL);
+        d = dc ? GetDeviceCaps(dc, LOGPIXELSX) : 96;
+        if (dc)
+            ReleaseDC(NULL, dc);
+    }
+    return d > 0 ? d : 96;
+}
+
 static void center_window(HWND hwnd)
 {
     RECT rc, work;
@@ -2110,6 +2213,12 @@ static void center_window(HWND hwnd)
     int h = rc.bottom - rc.top;
     int x = work.left + (work.right - work.left - w) / 2;
     int y = work.top + (work.bottom - work.top - h) / 2;
+    if (x < work.left) x = work.left;
+    if (y < work.top) y = work.top;
+    if (x + w > work.right) x = work.right - w;
+    if (y + h > work.bottom) y = work.bottom - h;
+    if (x < work.left) x = work.left;
+    if (y < work.top) y = work.top;
     SetWindowPos(hwnd, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
@@ -3043,6 +3152,12 @@ static LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         settings_set_version();
         settings_refresh_device_check();
         return 0;
+    case WM_DPICHANGED:
+        sync_ui_scale(hwnd, (int)HIWORD(wp), NULL, 0);
+        return 0;
+    case WM_DISPLAYCHANGE:
+        sync_ui_scale(hwnd, 0, NULL, 0);
+        return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps;
         RECT rc;
@@ -3140,6 +3255,9 @@ static LRESULT CALLBACK settings_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         }
         return 0;
     case WM_SETTINGCHANGE:
+        if (wp == SPI_SETWORKAREA ||
+            (lp && lstrcmpiA((const char *)lp, "WorkArea") == 0))
+            sync_ui_scale(hwnd, 0, NULL, 0);
         load_theme();
         apply_window_theme(hwnd);
         InvalidateRect(hwnd, NULL, FALSE);
@@ -3198,7 +3316,7 @@ static void settings_open(HWND owner)
     rc.top = 0;
     rc.right = S(560);
     rc.bottom = S(440);
-    AdjustWindowRect(&rc, style, FALSE);
+    adjust_window_rect_for_dpi(&rc, style, g_monitor_dpi);
     hwnd = CreateWindowExA(0, wc.lpszClassName, dev_settings_title(), style,
                            CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left,
                            rc.bottom - rc.top, owner, NULL, inst, NULL);
@@ -3737,6 +3855,46 @@ static void tray_flyout_scroll_drag(TRAY_FLYOUT *f, int mouse_y)
 static LRESULT tray_flyout_dispatch(TRAY_FLYOUT *f, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
+    case WM_DPICHANGED:
+    case WM_DISPLAYCHANGE:
+    case WM_SETTINGCHANGE: {
+        RECT work;
+        HMONITOR mon;
+        int max_h, x, y, margin;
+        if (msg == WM_SETTINGCHANGE && wp != SPI_SETWORKAREA &&
+            !(lp && lstrcmpiA((const char *)lp, "WorkArea") == 0))
+            return 0;
+        sync_ui_scale(hwnd, msg == WM_DPICHANGED ? (int)HIWORD(wp) : 0, NULL, 0);
+        tray_flyout_layout(f);
+        mon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : NULL;
+        monitor_work_area(mon, &work);
+        max_h = (work.bottom - work.top) - S(24);
+        if (max_h < S(200))
+            max_h = work.bottom - work.top;
+        if (f->height > max_h) {
+            f->height = max_h;
+            f->scroll_max = f->content_h - f->height;
+            f->scroll_y = 0;
+        }
+        margin = S(8);
+        x = work.right - f->width - margin;
+        y = work.bottom - f->height - margin;
+        if (x < work.left) x = work.left;
+        if (x + f->width > work.right) x = work.right - f->width;
+        if (y < work.top) y = work.top;
+        if (y + f->height > work.bottom) y = work.bottom - f->height;
+        if (x < work.left) x = work.left;
+        if (y < work.top) y = work.top;
+        if (hwnd) {
+            HRGN rgn = CreateRoundRectRgn(0, 0, f->width + 1, f->height + 1, S(24), S(24));
+            if (rgn)
+                SetWindowRgn(hwnd, rgn, TRUE);
+            SetWindowPos(hwnd, NULL, x, y, f->width, f->height,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            InvalidateRect(hwnd, NULL, TRUE);
+        }
+        return 0;
+    }
     case WM_NCHITTEST:
         return HTCLIENT;
     case WM_SETCURSOR:
@@ -4164,30 +4322,109 @@ static void unsilence(HWND hwnd)
         link_publish_state();
 }
 
+static void place_child(HWND parent, int id, int x, int y, int w, int h)
+{
+    HWND c = id ? GetDlgItem(parent, id) : NULL;
+    if (c)
+        MoveWindow(c, x, y, w, h, TRUE);
+}
+
+static void place_hwnd(HWND c, int x, int y, int w, int h)
+{
+    if (c)
+        MoveWindow(c, x, y, w, h, TRUE);
+}
+
+/* Single source of truth for the main-window standard-control geometry:
+ * create_controls calls this after creation and DPI/work-area changes reuse
+ * it so paint, hit-testing and native controls always share the same rects. */
+static void layout_main_controls(HWND hwnd)
+{
+    int y, i;
+    if (!hwnd)
+        return;
+    place_child(hwnd, ID_HEAD_MON, S(28), S(20), S(220), S(18));
+    place_child(hwnd, ID_SETTINGS, S(304), S(12), S(88), S(32));
+    place_child(hwnd, ID_HEAD_DRV, S(28), S(398), S(220), S(18));
+    place_child(hwnd, ID_LBL_MON, S(28), S(46), S(130), S(20));
+    place_child(hwnd, ID_MONITOR, S(172), S(46), S(220), S(220));
+    for (i = 0; i < SLIDER_COUNT; i++) {
+        y = 80 + i * 42;
+        place_child(hwnd, ID_LBL_HW_BASE + i, S(28), S(y), S(200), S(20));
+        place_hwnd(g_values[i], S(342), S(y), S(50), S(20));
+        place_hwnd(g_trackbars[i], S(24), S(y + 20), S(372), S(22));
+    }
+    place_child(hwnd, ID_LBL_PRESET, S(28), S(304), S(130), S(20));
+    place_child(hwnd, ID_PRESET, S(172), S(298), S(220), S(220));
+    place_child(hwnd, ID_LBL_INPUT, S(28), S(344), S(130), S(20));
+    place_child(hwnd, ID_INPUT, S(172), S(338), S(220), S(220));
+    for (i = 0; i < SW_COUNT; i++) {
+        y = 432 + i * 42;
+        place_child(hwnd, ID_LBL_SW_BASE + i, S(28), S(y), S(200), S(20));
+        place_hwnd(g_sw_values[i], S(332), S(y), S(60), S(20));
+        place_hwnd(g_sw_trackbars[i], S(24), S(y + 20), S(372), S(22));
+    }
+    place_child(hwnd, ID_SW_RESET, S(326), S(398), S(66), S(26));
+    place_child(hwnd, ID_STARTUP, S(28), S(676), S(244), S(26));
+    place_child(hwnd, ID_REFRESH, S(280), S(676), S(120), S(26));
+    place_child(hwnd, ID_STATUS, S(28), S(710), S(364), S(24));
+    {
+        const int combos[3] = { ID_MONITOR, ID_PRESET, ID_INPUT };
+        for (i = 0; i < 3; i++) {
+            HWND c = GetDlgItem(hwnd, combos[i]);
+            if (!c)
+                continue;
+            SendMessageA(c, CB_SETITEMHEIGHT, (WPARAM)-1, S(26));
+            SendMessageA(c, CB_SETITEMHEIGHT, 0, S(32));
+        }
+    }
+    for (i = 0; i < SLIDER_COUNT; i++)
+        if (g_trackbars[i])
+            SendMessageA(g_trackbars[i], TBM_SETTHUMBLENGTH, S(20), 0);
+    for (i = 0; i < SW_COUNT; i++)
+        if (g_sw_trackbars[i])
+            SendMessageA(g_sw_trackbars[i], TBM_SETTHUMBLENGTH, S(20), 0);
+}
+
+static void apply_main_fonts(HWND hwnd)
+{
+    HWND child, c;
+    if (!hwnd)
+        return;
+    for (child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
+        SendMessageA(child, WM_SETFONT, (WPARAM)g_font, TRUE);
+    c = GetDlgItem(hwnd, ID_STATUS);
+    if (c)
+        SendMessageA(c, WM_SETFONT, (WPARAM)g_font_small, TRUE);
+    c = GetDlgItem(hwnd, ID_HEAD_MON);
+    if (c)
+        SendMessageA(c, WM_SETFONT, (WPARAM)g_font_small, TRUE);
+    c = GetDlgItem(hwnd, ID_HEAD_DRV);
+    if (c)
+        SendMessageA(c, WM_SETFONT, (WPARAM)g_font_small, TRUE);
+}
+
 static void create_controls(HWND hwnd)
 {
     HINSTANCE inst = (HINSTANCE)GetWindowLongPtrA(hwnd, GWLP_HINSTANCE);
-    int y = 80;
 
-    HWND head_mon = CreateWindowExA(0, "STATIC", "Monitor (hardware)", WS_CHILD | WS_VISIBLE,
-                                    S(28), S(20), S(220), S(18), hwnd,
-                                    (HMENU)(INT_PTR)ID_HEAD_MON, inst, NULL);
-    HWND settings = CreateWindowExA(0, "BUTTON", "Settings",
-                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                    S(304), S(12), S(88), S(32), hwnd,
-                                    (HMENU)(INT_PTR)ID_SETTINGS, inst, NULL);
-    g_button_proc = subclass(settings, button_proc);
-    HWND head_drv = CreateWindowExA(0, "STATIC", "Driver (software)", WS_CHILD | WS_VISIBLE,
-                                    S(28), S(398), S(220), S(18), hwnd,
-                                    (HMENU)(INT_PTR)ID_HEAD_DRV, inst, NULL);
+    CreateWindowExA(0, "STATIC", "Monitor (hardware)", WS_CHILD | WS_VISIBLE,
+                    0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ID_HEAD_MON, inst, NULL);
+    {
+        HWND settings = CreateWindowExA(0, "BUTTON", "Settings",
+                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                        0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ID_SETTINGS, inst, NULL);
+        g_button_proc = subclass(settings, button_proc);
+    }
+    CreateWindowExA(0, "STATIC", "Driver (software)", WS_CHILD | WS_VISIBLE,
+                    0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ID_HEAD_DRV, inst, NULL);
 
     CreateWindowExA(0, "STATIC", "Monitor", WS_CHILD | WS_VISIBLE,
-                    S(28), S(46), S(130), S(20), hwnd, NULL, inst, NULL);
+                    0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ID_LBL_MON, inst, NULL);
     HWND monitor = CreateWindowExA(0, "COMBOBOX", NULL,
                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
                                    CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-                                   S(172), S(46), S(220), S(220), hwnd,
-                                   (HMENU)(INT_PTR)ID_MONITOR, inst, NULL);
+                                   0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ID_MONITOR, inst, NULL);
     for (int i = 0; i < g_mon_info_count; i++)
         SendMessageA(monitor, CB_ADDSTRING, 0, (LPARAM)g_mon_infos[i].name);
     if (g_selected_mon >= 0 && g_selected_mon < g_mon_info_count)
@@ -4195,67 +4432,60 @@ static void create_controls(HWND hwnd)
 
     for (int i = 0; i < SLIDER_COUNT; i++) {
         CreateWindowExA(0, "STATIC", sliders[i].label, WS_CHILD | WS_VISIBLE,
-                        S(28), S(y), S(200), S(20), hwnd, NULL, inst, NULL);
+                        0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)(ID_LBL_HW_BASE + i), inst, NULL);
 
         g_values[i] = CreateWindowExA(0, "STATIC", "0",
                                       WS_CHILD | WS_VISIBLE | SS_RIGHT,
-                                      S(342), S(y), S(50), S(20), hwnd, NULL, inst, NULL);
+                                      0, 0, 0, 0, hwnd, NULL, inst, NULL);
 
         g_trackbars[i] = CreateWindowExA(0, TRACKBAR_CLASSA, NULL,
                                          WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBS_AUTOTICKS |
                                          TBS_HORZ | TBS_FIXEDLENGTH,
-                                         S(24), S(y + 20), S(372), S(22), hwnd,
+                                         0, 0, 0, 0, hwnd,
                                          (HMENU)(INT_PTR)sliders[i].id, inst, NULL);
-        SendMessageA(g_trackbars[i], TBM_SETTHUMBLENGTH, S(20), 0);
         SendMessageA(g_trackbars[i], TBM_SETRANGE, TRUE, MAKELONG(0, 100));
         SendMessageA(g_trackbars[i], TBM_SETTICFREQ, 10, 0);
         SendMessageA(g_trackbars[i], TBM_SETLINESIZE, 0, 2);
         SendMessageA(g_trackbars[i], TBM_SETPAGESIZE, 0, 10);
         g_track_proc = subclass(g_trackbars[i], track_proc);
-
-        y += 42;
     }
 
     CreateWindowExA(0, "STATIC", "Color preset", WS_CHILD | WS_VISIBLE,
-                    S(28), S(304), S(130), S(20), hwnd, NULL, inst, NULL);
+                    0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ID_LBL_PRESET, inst, NULL);
     HWND preset = CreateWindowExA(0, "COMBOBOX", NULL,
                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
                                   CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-                                  S(172), S(298), S(220), S(220), hwnd, (HMENU)ID_PRESET, inst, NULL);
+                                  0, 0, 0, 0, hwnd, (HMENU)ID_PRESET, inst, NULL);
     for (int i = 0; i < (int)(sizeof(presets) / sizeof(presets[0])); i++)
         SendMessageA(preset, CB_ADDSTRING, 0, (LPARAM)presets[i].name);
 
     CreateWindowExA(0, "STATIC", "Input", WS_CHILD | WS_VISIBLE,
-                    S(28), S(344), S(130), S(20), hwnd, NULL, inst, NULL);
+                    0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ID_LBL_INPUT, inst, NULL);
     HWND input = CreateWindowExA(0, "COMBOBOX", NULL,
                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL |
                                  CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-                                 S(172), S(338), S(220), S(220), hwnd, (HMENU)ID_INPUT, inst, NULL);
+                                 0, 0, 0, 0, hwnd, (HMENU)ID_INPUT, inst, NULL);
     for (int i = 0; i < (int)(sizeof(inputs) / sizeof(inputs[0])); i++)
         SendMessageA(input, CB_ADDSTRING, 0, (LPARAM)inputs[i].name);
 
     HWND combos[3] = { monitor, preset, input };
     for (int i = 0; i < 3; i++) {
-        SendMessageA(combos[i], CB_SETITEMHEIGHT, (WPARAM)-1, S(26));
-        SendMessageA(combos[i], CB_SETITEMHEIGHT, 0, S(32));
         dark_control(combos[i]);
         g_combo_proc = subclass(combos[i], combo_proc);
     }
 
-    y = 432;
     for (int i = 0; i < SW_COUNT; i++) {
         CreateWindowExA(0, "STATIC", sw_sliders[i].label, WS_CHILD | WS_VISIBLE,
-                        S(28), S(y), S(200), S(20), hwnd, NULL, inst, NULL);
+                        0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)(ID_LBL_SW_BASE + i), inst, NULL);
         g_sw_values[i] = CreateWindowExA(0, "STATIC", "0",
                                          WS_CHILD | WS_VISIBLE | SS_RIGHT,
-                                         S(332), S(y), S(60), S(20), hwnd, NULL, inst, NULL);
+                                         0, 0, 0, 0, hwnd, NULL, inst, NULL);
         g_sw_trackbars[i] = CreateWindowExA(0, TRACKBAR_CLASSA, NULL,
                                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBS_AUTOTICKS |
                                             TBS_HORZ | TBS_FIXEDLENGTH,
-                                            S(24), S(y + 20), S(372), S(22), hwnd,
+                                            0, 0, 0, 0, hwnd,
                                             (HMENU)(INT_PTR)sw_sliders[i].id, inst, NULL);
         int range = sw_sliders[i].max - sw_sliders[i].min;
-        SendMessageA(g_sw_trackbars[i], TBM_SETTHUMBLENGTH, S(20), 0);
         SendMessageA(g_sw_trackbars[i], TBM_SETRANGE, TRUE, MAKELONG(0, range));
         SendMessageA(g_sw_trackbars[i], TBM_SETTICFREQ, 10, 0);
         SendMessageA(g_sw_trackbars[i], TBM_SETLINESIZE, 0, sw_sliders[i].step);
@@ -4265,37 +4495,111 @@ static void create_controls(HWND hwnd)
         EnableWindow(g_sw_trackbars[i], g_mag_ok);
         EnableWindow(g_sw_values[i], g_mag_ok);
         g_track_proc = subclass(g_sw_trackbars[i], track_proc);
-
-        y += 42;
     }
 
-    HWND reset_sw = CreateWindowExA(0, "BUTTON", "Reset",
-                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                    S(326), S(398), S(66), S(26), hwnd,
-                                    (HMENU)(INT_PTR)ID_SW_RESET, inst, NULL);
-    EnableWindow(reset_sw, g_mag_ok);
-    g_button_proc = subclass(reset_sw, button_proc);
+    {
+        HWND reset_sw = CreateWindowExA(0, "BUTTON", "Reset",
+                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                        0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ID_SW_RESET, inst, NULL);
+        EnableWindow(reset_sw, g_mag_ok);
+        g_button_proc = subclass(reset_sw, button_proc);
+    }
 
-    HWND startup = CreateWindowExA(0, "BUTTON", "Start on startup (minimized)",
-                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                   S(28), S(676), S(244), S(26), hwnd,
-                                   (HMENU)(INT_PTR)ID_STARTUP, inst, NULL);
-    g_button_proc = subclass(startup, button_proc);
+    {
+        HWND startup = CreateWindowExA(0, "BUTTON", "Start on startup (minimized)",
+                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                       0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ID_STARTUP, inst, NULL);
+        g_button_proc = subclass(startup, button_proc);
+    }
 
-    HWND refresh = CreateWindowExA(0, "BUTTON", "Refresh",
-                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                   S(280), S(676), S(120), S(26), hwnd, (HMENU)ID_REFRESH, inst, NULL);
-    g_button_proc = subclass(refresh, button_proc);
+    {
+        HWND refresh = CreateWindowExA(0, "BUTTON", "Refresh",
+                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                       0, 0, 0, 0, hwnd, (HMENU)ID_REFRESH, inst, NULL);
+        g_button_proc = subclass(refresh, button_proc);
+    }
 
     g_status = CreateWindowExA(0, "STATIC", "Starting...",
                                WS_CHILD | WS_VISIBLE | SS_LEFT,
-                               S(28), S(710), S(364), S(24), hwnd, (HMENU)ID_STATUS, inst, NULL);
+                               0, 0, 0, 0, hwnd, (HMENU)ID_STATUS, inst, NULL);
 
-    for (HWND child = GetWindow(hwnd, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
-        SendMessageA(child, WM_SETFONT, (WPARAM)g_font, TRUE);
-    SendMessageA(g_status, WM_SETFONT, (WPARAM)g_font_small, TRUE);
-    SendMessageA(head_mon, WM_SETFONT, (WPARAM)g_font_small, TRUE);
-    SendMessageA(head_drv, WM_SETFONT, (WPARAM)g_font_small, TRUE);
+    layout_main_controls(hwnd);
+    apply_main_fonts(hwnd);
+}
+
+static void sync_ui_scale(HWND anchor, int monitor_dpi, const RECT *suggested, int recenter)
+{
+    HMONITOR mon;
+    RECT work, rc, cur;
+    DWORD style;
+    int old_dpi = g_dpi;
+    int changed;
+    if (monitor_dpi <= 0)
+        monitor_dpi = window_monitor_dpi(anchor);
+    if (monitor_dpi <= 0)
+        monitor_dpi = 96;
+    mon = anchor ? MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST) : NULL;
+    monitor_work_area(mon, &work);
+    g_monitor_dpi = monitor_dpi;
+    g_dpi = resolve_ui_dpi(g_monitor_dpi, work.right - work.left, work.bottom - work.top, 420, 760);
+    changed = g_dpi != old_dpi;
+    if (changed) {
+        create_app_fonts();
+        if (g_main && IsWindow(g_main)) {
+            layout_main_controls(g_main);
+            apply_main_fonts(g_main);
+        }
+    }
+    if (g_main && IsWindow(g_main)) {
+        style = (DWORD)GetWindowLongPtrA(g_main, GWL_STYLE) & ~WS_VISIBLE;
+        rc.left = 0;
+        rc.top = 0;
+        rc.right = S(420);
+        rc.bottom = S(760);
+        adjust_window_rect_for_dpi(&rc, style, g_monitor_dpi);
+        {
+            int ow = rc.right - rc.left, oh = rc.bottom - rc.top;
+            if (GetWindowRect(g_main, &cur)) {
+                int x = cur.left, y = cur.top;
+                if (suggested) {
+                    x = suggested->left;
+                    y = suggested->top;
+                } else if (recenter || changed) {
+                    x = work.left + ((work.right - work.left) - ow) / 2;
+                    y = work.top + ((work.bottom - work.top) - oh) / 2;
+                }
+                if (x < work.left) x = work.left;
+                if (y < work.top) y = work.top;
+                if (x + ow > work.right) x = work.right - ow;
+                if (y + oh > work.bottom) y = work.bottom - oh;
+                if (x < work.left) x = work.left;
+                if (y < work.top) y = work.top;
+                SetWindowPos(g_main, NULL, x, y, ow, oh, SWP_NOZORDER | SWP_NOACTIVATE);
+                InvalidateRect(g_main, NULL, TRUE);
+            }
+        }
+    }
+    if (g_settings_hwnd && IsWindow(g_settings_hwnd)) {
+        style = (DWORD)GetWindowLongPtrA(g_settings_hwnd, GWL_STYLE) & ~WS_VISIBLE;
+        rc.left = 0;
+        rc.top = 0;
+        rc.right = S(560);
+        rc.bottom = S(440);
+        adjust_window_rect_for_dpi(&rc, style, g_monitor_dpi);
+        {
+            int ow = rc.right - rc.left, oh = rc.bottom - rc.top;
+            int x = work.left + ((work.right - work.left) - ow) / 2;
+            int y = work.top + ((work.bottom - work.top) - oh) / 2;
+            if (x < work.left) x = work.left;
+            if (y < work.top) y = work.top;
+            if (x + ow > work.right) x = work.right - ow;
+            if (y + oh > work.bottom) y = work.bottom - oh;
+            if (x < work.left) x = work.left;
+            if (y < work.top) y = work.top;
+            SetWindowPos(g_settings_hwnd, NULL, x, y, ow, oh, SWP_NOZORDER | SWP_NOACTIVATE);
+            InvalidateRect(g_settings_hwnd, NULL, FALSE);
+        }
+    }
 }
 
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -4311,6 +4615,20 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return ui;
 
     switch (msg) {
+    case WM_DPICHANGED:
+        sync_ui_scale(hwnd, (int)HIWORD(wp), (const RECT *)lp, 0);
+        return 0;
+
+    case WM_DISPLAYCHANGE:
+        sync_ui_scale(hwnd, 0, NULL, 0);
+        return 0;
+
+    case WM_SETTINGCHANGE:
+        if (wp == SPI_SETWORKAREA ||
+            (lp && lstrcmpiA((const char *)lp, "WorkArea") == 0))
+            sync_ui_scale(hwnd, 0, NULL, 0);
+        return 0;
+
     case WM_ACTIVATE:
         if (LOWORD(wp) != WA_INACTIVE) {
             HWND startup = GetDlgItem(hwnd, ID_STARTUP);
@@ -4699,9 +5017,26 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
         lightlink_init(LIGHTLINK_APP_KEY);
 
     dpi_enable(); /* PerMonitorV2 runtime fallback (manifest is primary) */
-    HDC screen = GetDC(NULL);
-    g_dpi = GetDeviceCaps(screen, LOGPIXELSX);
-    ReleaseDC(NULL, screen);
+    g_monitor_dpi = 96;
+    {
+        HDC screen = GetDC(NULL);
+        int md = screen ? GetDeviceCaps(screen, LOGPIXELSX) : 96;
+        if (screen)
+            ReleaseDC(NULL, screen);
+        if (md > 0)
+            g_monitor_dpi = md;
+    }
+    {
+        RECT work;
+        if (!SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0)) {
+            work.left = 0;
+            work.top = 0;
+            work.right = GetSystemMetrics(SM_CXSCREEN);
+            work.bottom = GetSystemMetrics(SM_CYSCREEN);
+        }
+        g_dpi = resolve_ui_dpi(g_monitor_dpi, work.right - work.left,
+                               work.bottom - work.top, 420, 760);
+    }
     load_theme();
     create_app_fonts();
 
@@ -4765,7 +5100,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
                   WS_THICKFRAME | WS_CLIPCHILDREN;
     RECT rc = { 0, 0, S(420), S(760) };
-    AdjustWindowRect(&rc, style, FALSE);
+    adjust_window_rect_for_dpi(&rc, style, g_monitor_dpi);
 
     HWND hwnd = CreateWindowExA(0, wc.lpszClassName, title, style,
                                 CW_USEDEFAULT, CW_USEDEFAULT,

@@ -27,7 +27,7 @@ Read `docs/agents/memory.md` first and update it at task close.
   link `-static -static-libgcc -static-libstdc++`; build guard rejects dynamic
   libwinpthread/libgcc/libstdc++ imports.
 - Full build runs `build\LightMonitor-tests.exe` and fails unless it prints
-  `TESTS_OK passed=11`; ends `BUILD_OK`.
+  `TESTS_OK passed=12`; ends `BUILD_OK`.
 - Outputs: `build\LightMonitor.exe`, `LightMonitor-DEV.exe`, `LightMonitor-cli.exe`,
   `LightMonitor-tests.exe`, `test_render.exe`, `LightMonitorSetup.exe`.
 - Harness (`build\test_render.exe`, fake backend/state, no real DDC/magnification/registry):

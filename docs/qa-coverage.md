@@ -5,8 +5,8 @@ Source of truth: `src\lightmonitor.c`, `src\updater.c`, `src\lightmonitor-cli.c`
 Harnesses: `build\test_render.exe --flows build\qa\flows` (9 flows / 80 steps, default variant
 `light-96`, 80 PNG) and `--render build\qa\renders` (64 PNG full matrix: 6 main + 6 tray +
 4 settings cases x light/dark x 96/144; default lean light-96 = 16 PNG). Pure tests:
-`build\LightMonitor-tests.exe` -> `TESTS_OK passed=11` (DEV identity/fail-closed/fake backend/
-DEV gates/caps_parse/updater parse+verify+DEV wall/settings device check/update state machine).
+`build\LightMonitor-tests.exe` -> `TESTS_OK passed=12` (DEV identity/fail-closed/fake backend/
+DEV gates/caps_parse/updater parse+verify+DEV wall/settings device check/update state machine/ui_scale).
 Status: **probado** = driven by a flow step (real `wnd_proc`/`settings_wnd_proc`/`track_proc`/
 `tray_flyout_dispatch` + DEV fake backend) or pure test; **falla** = known defect;
 **no cubrible** = windowless cannot drive it (native dropdown, MessageBox, real tray icon/menu,
@@ -71,7 +71,7 @@ Counts: 36 rows — probado 27, falla 0, no cubrible 8, pendiente 1.
 | CLI `list` / `features` / `caps` / `help` / `<feature> [value]` / `get\|set <code>` (`--dev` fake backend) | `lightmonitor-cli.c`, `lightmonitor.c` fake backend | pendiente | not exercised by flows; only `caps_parse` pure test; real DDC writes no cubrible |
 | Installer/uninstaller UI (`LightMonitor.Setup`: checkboxes, Install/Update, Uninstall + remove-data, Finish/Close, SYSTEM CHECK) | `setup\setup.cpp` | no cubrible | not rendered by harness; HWND click-through + UAC |
 | Installer hardening: app manifest asInvoker + PerMonitorV2, full static runtime + import guard, all-users shortcuts + legacy cleanup, unattended self-elevation, registry InstallLocation, unattended launch | `src\app.manifest`, `resources\lightmonitor.rc`, `scripts\build-incremental.ps1`, `setup\setup.cpp` | no cubrible | verified by build guard + local delivery/acceptance script; unattended install not in windowless harness |
-| DEV identity / fail-closed / fake dxva2 / DEV gates (Run untouched, fake driver, no Magnification/LightLink/network) | `lightmonitor.c` DEV section, `src\tests\test_pure.c` | probado | `TESTS_OK passed=11` |
+| DEV identity / fail-closed / fake dxva2 / DEV gates (Run untouched, fake driver, no Magnification/LightLink/network) | `lightmonitor.c` DEV section, `src\tests\test_pure.c` | probado | `TESTS_OK passed=12` |
 
 ## UX review notes (2026-12-28)
 
