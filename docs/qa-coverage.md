@@ -26,8 +26,10 @@ Counts: 38 rows — probado 28, falla 0, no cubrible 9, pendiente 1.
 | Input source combo (`ID_INPUT`) apply / write failure / unsupported | `lightmonitor.c` (WM_COMMAND ID_INPUT) | probado | `main-preset-input 05,06,08`; native dropdown no cubrible |
 | Driver color sliders: Color temperature / Brightness / Hue / Contrast / Saturation (preview, snap 100K, commit, persist, clamps -100/100, -30/30, 0/200, 4000-10000K) | `lightmonitor.c` (sw_sliders/WM_HSCROLL/TIMER_APPLY) | probado | `main-software 01-09`, `main-states 08,09` |
 | Driver Reset button (`ID_SW_RESET`) restores defaults + persists | `lightmonitor.c` (WM_COMMAND ID_SW_RESET) | probado | `main-software 10`; disabled state `main-states 09` |
-| Start on startup checkbox (`ID_STARTUP`) / status line in DEV (in-memory only) | `lightmonitor.c` (startup_* / WM_COMMAND) | probado | `main-monitor-startup 04,05` assert Run key untouched |
-| Prod start-on-startup Run key write + shortcut refresh | `lightmonitor.c` (startup_* / ensure_shortcuts) | no cubrible | real HKCU Run / `.lnk` writes need live test (DEV gate asserted in pure tests) |
+| Start with Windows toggle (`ID_STARTUP`) / status line in DEV (in-memory only) | `lightmonitor.c` (startup_* / WM_COMMAND) | probado | `main-monitor-startup 04,05` assert Run key untouched; pure test DEV toggles |
+| Prod Start with Windows Run key (opt-in only, refreshed when enabled) + shortcut toggles + window placement save/load | `lightmonitor.c` (startup_* / shortcut_* / load/save_window_placement) | no cubrible | real HKCU Run / `.lnk` / window placement writes need live test (DEV gate + clamp asserted in pure tests) |
+| Settings General card: Start with Windows, Desktop shortcut, Start Menu shortcut 40x20 toggles (live Run state, DEV in-memory) | `lightmonitor.c` (`settings_paint`, `settings_do_action`, `shortcut_*`) | probado | `settings-updater 10`, renders `settings/*` |
+| Settings About & credits card (`LightMonitor <ver>`, Created by Daniel Khadour, MIT License, single `LightMonitor on GitHub` standard button) | `lightmonitor.c` (`settings_paint`, `settings_open_link`) | probado | `settings-updater 11` (button clickable/DEV blocked), renders `settings/*` |
 | Refresh button (`ID_REFRESH`) re-reads VCP values | `lightmonitor.c` (WM_COMMAND ID_REFRESH) | probado | `main-monitor-startup 06` |
 | Settings button (`ID_SETTINGS`) and tray menu `Settings...` open the Settings window | `lightmonitor.c` (`settings_open`, create_controls, show_tray_context_menu) | no cubrible | real HWND creation/tray menu; settings window content driven by `settings-updater` flow |
 | Status line / value labels / paint cards (card layout, headers) | `lightmonitor.c` (`paint_main_cards`, create_controls) | probado | status assertions in flows; renders `main/normal,long-names,extreme,open-fail,disabled,sw-disabled` |
@@ -51,7 +53,7 @@ Counts: 38 rows — probado 28, falla 0, no cubrible 9, pendiente 1.
 | Control / surface | Code | Status | Evidence / gap |
 |---|---|---|---|
 | Tray icon add/remove/tooltip/callback routing (single click gated by `TrayMiniLayout`, double click opens main, right click menu) | `lightmonitor.c` (add/remove_tray_icon, WM_TRAYICON) | no cubrible | native tray icon + popup menu; `TrayMiniLayout` toggle untested |
-| Tray context menu: Show quick panel (checked) / Settings... / Quit | `lightmonitor.c` (`show_tray_context_menu`) | no cubrible | `TrackPopupMenuEx` modal loop |
+| Tray context menu: Show quick panel (checked) / Start with Windows (checked) / Settings... / Quit | `lightmonitor.c` (`show_tray_context_menu`) | no cubrible | `TrackPopupMenuEx` modal loop |
 | Flyout header (LightMonitor, `v<ver>`, `(DEV)`, monitor, status, error color) | `lightmonitor.c` (`tray_flyout_paint`) | probado | `tray-gestures 01`, `tray-scroll-states 09-11`, renders `tray/normal,no-response,long-name` |
 | Flyout hardware sliders drag preview + debounce flush + wheel ±2 + clamp 0/100 + contrast | `lightmonitor.c` (tray_* handlers) | probado | `tray-gestures 02-08` |
 | Flyout Esc cancels in-flight drag without commit | `lightmonitor.c` (`tray_flyout_dispatch`) | probado | `tray-gestures 09` |
@@ -69,7 +71,7 @@ Counts: 38 rows — probado 28, falla 0, no cubrible 9, pendiente 1.
 | Control / surface | Code | Status | Evidence / gap |
 |---|---|---|---|
 | CLI `list` / `features` / `caps` / `help` / `<feature> [value]` / `get\|set <code>` (`--dev` fake backend) | `lightmonitor-cli.c`, `lightmonitor.c` fake backend | pendiente | not exercised by flows; only `caps_parse` pure test; real DDC writes no cubrible |
-| Installer/uninstaller UI (`LightMonitor.Setup`: checkboxes, Install/Update, Uninstall + remove-data, Finish/Close, SYSTEM CHECK) | `setup\setup.cpp` | no cubrible | not rendered by harness; HWND click-through + UAC |
+| Installer/uninstaller UI (`LightMonitor.Setup`: checkboxes incl. Start with Windows (minimized to tray), Install/Update, Uninstall + remove-data, Finish/Close, SYSTEM CHECK) | `setup\setup.cpp` | no cubrible | not rendered by harness; HWND click-through + UAC; `--startup`/`--no-startup` parse + preserve-on-update by inspection |
 | Installer hardening: app manifest asInvoker + PerMonitorV2, full static runtime + import guard, all-users shortcuts + legacy cleanup, unattended self-elevation, registry InstallLocation, unattended launch | `src\app.manifest`, `resources\lightmonitor.rc`, `scripts\build-incremental.ps1`, `setup\setup.cpp` | no cubrible | verified by build guard + local delivery/acceptance script; unattended install not in windowless harness |
 | DEV identity / fail-closed / fake dxva2 / DEV gates (Run untouched, fake driver, no Magnification/LightLink/network) | `lightmonitor.c` DEV section, `src\tests\test_pure.c` | probado | `TESTS_OK passed=13` |
 | Fatal startup errors use native TaskDialogIndirect (comctl32 v6 manifest dependency) with MessageBoxW fallback | `lightmonitor.c` (`ui_show_error`), `src\app.manifest`, `src\setup\setup.manifest` | no cubrible | real modal dialog not driven windowless; manifest dependency verified by inspection |

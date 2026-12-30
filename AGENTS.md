@@ -79,10 +79,18 @@ Known visual gaps (seen in screenshots; some captures were mid-edit: confirm in 
 ## Invariants
 
 - Persisted app settings: `HKCU\Software\LightMonitor` values `Monitor`, `StartupTray`
-  (DWORD), `TrayMiniLayout` (DWORD default 1), software `ColorTemp/Brightness/Hue/Contrast/
-  Saturation`. Run key `...\Run\LightMonitor` is always present and refreshed at launch
-  (`--service --minimized` when checked, `--service` otherwise); legacy `MonitorControl`
-  removed; shortcuts `LightMonitor.lnk` rewritten each launch with `--window` (forbidden in DEV).
+  (DWORD), `TrayMiniLayout` (DWORD default 1), `ShortcutDesktop`/`ShortcutStartMenu` (DWORD
+  default 1), window placement `WinLeft/WinTop/WinRight/WinBottom/WinMaximized`, software
+  `ColorTemp/Brightness/Hue/Contrast/Saturation`. Run key `...\Run\LightMonitor` is opt-in
+  (present only when `Start with Windows` is enabled, default OFF fresh,
+  `"<exe>" --service --minimized`; legacy `MonitorControl` and old always-on `--service`
+  entries are cleaned). Shortcuts are created only while their setting is enabled (per-user
+  `LightMonitor.lnk` with `--window`, idempotent; toggle OFF removes per-user and own public
+  link when writable; DEV blocked). Window placement is clamped to the work area.
+- Settings window cards: device readiness, General (Start with Windows, Desktop shortcut,
+  Start Menu shortcut as 40x20 toggles), Updates, About & credits (`LightMonitor <ver>`,
+  Created by Daniel Khadour, MIT License, LightSuite/GitHub links via ShellExecute, DEV
+  blocked).
 - Software color helper `--service` uses mutex `Local\LightMonitor.ColorService`, arms
   `RegNotifyChangeKeyValue` before reload, survives UI close, restores `g_mag_base` and exits
   when defaults return; software color is desktop-global, test restoration.

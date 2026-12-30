@@ -93,6 +93,7 @@ enum {
     ID_HEAD_MON = 140,
     ID_HEAD_DRV,
     ID_TRAY_SHOW_MINI = 150,
+    ID_TRAY_STARTUP = 152,
     ID_TRAY_SETTINGS = 151,
     ID_SETTINGS = 160,
     ID_LBL_MON = 170,
@@ -337,15 +338,25 @@ enum {
     UI_SETTINGS_BUTTON_MIN_W = 120,
     UI_HEADER_CONTENT_H = UI_HEADER_TITLE_H + UI_HEADER_TEXT_GAP + UI_HEADER_SUB_H,
     UI_HEADER_CARD_H = UI_SETTINGS_CARD_PAD_Y * 2 + UI_HEADER_CONTENT_H,
+    UI_TOGGLE_W = 40,
+    UI_TOGGLE_H = 20,
+    UI_SETTING_ROW_H = 32,
     UI_DEVICE_CARD_H = UI_SETTINGS_CARD_PAD_Y * 2 + UI_TITLE_ROW_H + UI_TITLE_GAP +
                        UI_BODY_LINE_H + UI_LINE_GAP + 4 * UI_ROW_H + UI_LINE_GAP +
                        UI_SMALL_LINE_H,
+    UI_GENERAL_CARD_H = UI_SETTINGS_CARD_PAD_Y * 2 + UI_TITLE_ROW_H + UI_TITLE_GAP +
+                        3 * UI_SETTING_ROW_H,
+    UI_ABOUT_CARD_H = UI_SETTINGS_CARD_PAD_Y * 2 + UI_TITLE_ROW_H + UI_TITLE_GAP +
+                      UI_BODY_LINE_H + UI_LINE_GAP + UI_SMALL_LINE_H + UI_LINE_GAP +
+                      UI_BUTTON_H,
     UI_UPDATE_CARD_H = UI_SETTINGS_CARD_PAD_Y * 2 + UI_TITLE_ROW_H + UI_TITLE_GAP +
                        UI_BODY_LINE_H + UI_LINE_GAP + UI_SMALL_LINE_H,
     UI_UPDATE_CARD_PROGRESS_H = UI_UPDATE_CARD_H + UI_PROGRESS_GAP + UI_PROGRESS_H,
     UI_SETTINGS_W = 560,
     UI_SETTINGS_H = UI_HEADER_Y + UI_HEADER_CARD_H + UI_CARD_GAP + UI_DEVICE_CARD_H +
-                    UI_CARD_GAP + UI_UPDATE_CARD_PROGRESS_H + UI_SETTINGS_PAD,
+                    UI_CARD_GAP + UI_GENERAL_CARD_H + UI_CARD_GAP +
+                    UI_UPDATE_CARD_PROGRESS_H + UI_CARD_GAP + UI_ABOUT_CARD_H +
+                    UI_SETTINGS_PAD,
     /* Main-window rhythm shares card padding/gap/title-row tokens with Settings. */
     UI_MAIN_CARD_X = 12,
     UI_MAIN_CARD_INSET_X = 16,
@@ -399,6 +410,8 @@ static HBRUSH  g_bg_brush, g_card_brush;
 static WNDPROC g_track_proc, g_combo_proc, g_button_proc;
 
 static int startup_is_enabled(void);
+static int shortcut_set_enabled(int which, int enable);
+static int shortcut_is_enabled(int which);
 static void settings_open(HWND owner);
 static void sync_ui_scale(HWND anchor, int monitor_dpi, const RECT *suggested, int recenter);
 static COLORREF mix_color(COLORREF a, COLORREF b, double t);
@@ -1081,18 +1094,37 @@ static void paint_draw_startup(HDC target, int ox, int oy, int w, int h, const c
                                int checked, int hot, int focused)
 {
     CANVAS c;
-    int box = S(18);
-    int bx = S(2), by = (h - box) / 2;
+    int tw = S(UI_TOGGLE_W), th = S(UI_TOGGLE_H);
+    int tx = w - tw - S(2), ty = (h - th) / 2;
     if (canvas_begin(&c, target, w, h, T.card)) {
-        COLORREF fill = checked ? T.accent : (hot ? T.hover : T.control);
-        COLORREF edge = (checked || focused) ? T.accent : T.border;
-        boxed(&c, bx, by, bx + box, by + box, S(4), fill, edge);
-        if (checked)
-            canvas_text_w(&c, g_font_icon_small, GLYPH_CHECK_MARK,
-                          (RECT){ bx, by, bx + box, by + box }, DT_CENTER, T.on_accent);
-        RECT tr = { bx + box + S(10), 0, w, h };
-        canvas_text(&c, text, tr, DT_LEFT, T.text);
+        RECT tr = { 0, 0, tx - S(8), h };
+        canvas_text(&c, text, tr, DT_LEFT | DT_VCENTER, T.text);
+        round_fill(&c, tx, ty, tx + tw, ty + th, th / 2,
+                   checked ? T.accent : (hot ? T.hover : T.control));
+        if (focused)
+            boxed(&c, tx - S(1), ty - S(1), tx + tw + S(1), ty + th + S(1), th / 2, T.card,
+                  T.accent);
+        {
+            int k = th - S(4);
+            int kx = checked ? tx + tw - S(2) - k : tx + S(2);
+            round_fill(&c, kx, ty + S(2), kx + k, ty + S(2) + k, k / 2, T.on_accent);
+        }
         canvas_end(&c, ox, oy);
+    }
+}
+
+/* Shared standard on/off switch (40x20 logical, knob right when on). */
+static void ui_draw_toggle(CANVAS *c, int x, int y, int on, int hot, int focused)
+{
+    int tw = S(UI_TOGGLE_W), th = S(UI_TOGGLE_H);
+    round_fill(c, x, y, x + tw, y + th, th / 2, on ? T.accent : (hot ? T.hover : T.control));
+    boxed(c, x, y, x + tw, y + th, th / 2, on ? T.accent : (focused ? T.accent : T.border),
+          on ? T.accent : (focused ? T.accent : T.border));
+    {
+        int k = th - S(4);
+        int kx = on ? x + tw - S(2) - k : x + S(2);
+        round_fill(c, kx, y + S(2), kx + k, y + S(2) + k, k / 2,
+                   on ? T.on_accent : T.text2);
     }
 }
 
@@ -1273,7 +1305,8 @@ static int   g_real_vcp_get_calls;
 static int   g_fake_ddc_fail;       /* all VCP reads/writes fail */
 static int   g_fake_vcp_fail[256];  /* per-code VCP failure */
 static int   g_fake_open_fail;      /* opening a physical monitor fails */
-static int   g_dev_startup;         /* DEV in-memory startup checkbox */
+static int   g_dev_startup;         /* DEV in-memory startup toggle */
+static int   g_dev_shortcut[2] = { 1, 1 }; /* DEV in-memory Desktop/Start Menu toggles */
 #define FAKE_CAPS_DEFAULT "(capabilities) vcp(10 12 16 18 1A 14 60) mccs_ver(2.2)"
 static const char *g_fake_caps = FAKE_CAPS_DEFAULT;
 #define FAKE_MON_COUNT 2
@@ -1298,6 +1331,8 @@ static void dev_fake_reset(void)
     memset(g_fake_vcp_fail, 0, sizeof(g_fake_vcp_fail));
     g_fake_open_fail = 0;
     g_dev_startup = 0;
+    g_dev_shortcut[0] = 1;
+    g_dev_shortcut[1] = 1;
     g_fake_caps = FAKE_CAPS_DEFAULT;
 }
 
@@ -2047,8 +2082,9 @@ static void software_color_controls_available(HWND hwnd, int available)
 static const char *kRunKey = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static const char *kRunValue = "LightMonitor";
 
-/* The hidden color helper always starts at sign-in so saved software color
-   stays applied. The tray UI is added only when "Start on startup" is checked. */
+/* Opt-in Run entry (default OFF): only present while the user enables
+   "Start with Windows". The --minimized flag keeps the UI hidden in the tray
+   while the color helper service still starts. */
 static int startup_command(char *buf, int cch, int include_tray)
 {
     char exe[MAX_PATH];
@@ -2059,40 +2095,35 @@ static int startup_command(char *buf, int cch, int include_tray)
     return 1;
 }
 
-static int startup_is_enabled(void)
+static int startup_run_value_present(char *out, int outsz)
 {
-    if (g_dev)
-        return g_dev_startup; /* DEV: in-memory checkbox, Run key never read */
     HKEY key = NULL;
     if (RegOpenKeyExA(HKEY_CURRENT_USER, kRunKey, 0, KEY_READ, &key) != ERROR_SUCCESS)
         return 0;
     char buf[1024];
     DWORD size = sizeof(buf), type = 0;
-    int enabled = 0;
-    if (RegQueryValueExA(key, kRunValue, NULL, &type, (BYTE *)buf, &size) == ERROR_SUCCESS &&
-        type == REG_SZ) {
-        if (size >= sizeof(buf))
-            buf[sizeof(buf) - 1] = '\0';
-        else
-            buf[size] = '\0';
-        char expected[MAX_PATH + 48];
-        if (startup_command(expected, sizeof(expected), 1))
-            enabled = lstrcmpiA(buf, expected) == 0;
-    }
+    int exists = RegQueryValueExA(key, kRunValue, NULL, &type, (BYTE *)buf, &size) == ERROR_SUCCESS &&
+                 type == REG_SZ;
     RegCloseKey(key);
-    return enabled;
+    if (!exists)
+        return 0;
+    if (size >= sizeof(buf))
+        buf[sizeof(buf) - 1] = '\0';
+    else
+        buf[size] = '\0';
+    if (out && outsz > 0)
+        lstrcpynA(out, buf, outsz);
+    return 1;
 }
 
-static int startup_tray_flag(int *present)
+static int startup_is_enabled(void)
 {
-    DWORD value = 0, size = sizeof(value);
-    *present = 0;
-    if (RegGetValueA(HKEY_CURRENT_USER, kAppKey, "StartupTray", RRF_RT_REG_DWORD, NULL,
-                     &value, &size) == ERROR_SUCCESS) {
-        *present = 1;
-        return value != 0;
-    }
-    return 0;
+    if (g_dev)
+        return g_dev_startup; /* DEV: in-memory toggle, Run key never read */
+    char buf[1024];
+    if (!startup_run_value_present(buf, sizeof(buf)))
+        return 0;
+    return strstr(buf, "--minimized") != NULL;
 }
 
 static void startup_set_tray_flag(int enable)
@@ -2114,12 +2145,26 @@ static int startup_set_enabled(int enable)
         g_dev_startup = enable ? 1 : 0; /* DEV wall: Run key never written */
         return 1;
     }
+    if (!enable) {
+        HKEY key = NULL;
+        LONG rc = ERROR_SUCCESS;
+        if (RegOpenKeyExA(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &key) ==
+            ERROR_SUCCESS) {
+            LONG r = RegDeleteValueA(key, kRunValue);
+            if (r != ERROR_SUCCESS && r != ERROR_FILE_NOT_FOUND)
+                rc = r;
+            RegDeleteValueA(key, "MonitorControl");
+            RegCloseKey(key);
+        }
+        startup_set_tray_flag(0);
+        return rc == ERROR_SUCCESS;
+    }
     HKEY key = NULL;
     if (RegCreateKeyExA(HKEY_CURRENT_USER, kRunKey, 0, NULL, 0, KEY_SET_VALUE, NULL,
                         &key, NULL) != ERROR_SUCCESS)
         return 0;
     char cmd[MAX_PATH + 48];
-    if (!startup_command(cmd, sizeof(cmd), enable)) {
+    if (!startup_command(cmd, sizeof(cmd), 1)) {
         RegCloseKey(key);
         return 0;
     }
@@ -2127,41 +2172,78 @@ static int startup_set_enabled(int enable)
                              (DWORD)(lstrlenA(cmd) + 1));
     if (rc == ERROR_SUCCESS) {
         RegDeleteValueA(key, "MonitorControl");
-        startup_set_tray_flag(enable);
+        startup_set_tray_flag(1);
     }
     RegCloseKey(key);
     return rc == ERROR_SUCCESS;
 }
 
-/* Keeps the Run entry aligned with the current exe. The helper is always
-   registered; the tray flag is preserved from the existing entry. Legacy
-   entries (no StartupTray flag) existed only when the checkbox was checked. */
+/* Refreshes an existing opt-in Run entry to the current exe path. Never
+   creates one: absent stays absent (default OFF). Legacy always-on entries
+   without --minimized are removed so the value only exists when enabled. */
 static void startup_refresh_existing(void)
 {
     if (g_dev)
         return; /* DEV gate: no Run-key refresh */
-    HKEY key = NULL;
-    if (RegOpenKeyExA(HKEY_CURRENT_USER, kRunKey, 0, KEY_READ, &key) != ERROR_SUCCESS)
-        return;
     char buf[1024];
-    DWORD size = sizeof(buf), type = 0;
-    int exists = RegQueryValueExA(key, kRunValue, NULL, &type, (BYTE *)buf, &size) == ERROR_SUCCESS &&
-                 type == REG_SZ;
-    RegCloseKey(key);
-    if (exists) {
-        if (size >= sizeof(buf))
-            buf[sizeof(buf) - 1] = '\0';
-        else
-            buf[size] = '\0';
+    if (!startup_run_value_present(buf, sizeof(buf))) {
+        /* Clean legacy alias even when the opt-in value is absent. */
+        HKEY key = NULL;
+        if (RegOpenKeyExA(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &key) ==
+            ERROR_SUCCESS) {
+            RegDeleteValueA(key, "MonitorControl");
+            RegCloseKey(key);
+        }
+        return;
     }
-    int has_flag = 0;
-    int include_tray = startup_tray_flag(&has_flag);
-    if (!has_flag)
-        include_tray = exists;
+    if (strstr(buf, "--minimized") == NULL) {
+        startup_set_enabled(0);
+        return;
+    }
     char expected[MAX_PATH + 48];
-    if (startup_command(expected, sizeof(expected), include_tray) &&
-        (!has_flag || !exists || lstrcmpiA(buf, expected) != 0))
-        startup_set_enabled(include_tray);
+    if (startup_command(expected, sizeof(expected), 1) && lstrcmpiA(buf, expected) != 0)
+        startup_set_enabled(1);
+}
+
+/* ---------------- Shortcuts: Desktop / Start Menu toggles ---------------- */
+
+enum { SHORTCUT_DESKTOP = 0, SHORTCUT_STARTMENU = 1 };
+
+static const char *shortcut_setting_name(int which)
+{
+    return which == SHORTCUT_DESKTOP ? "ShortcutDesktop" : "ShortcutStartMenu";
+}
+
+static int shortcut_setting_get(int which)
+{
+    DWORD value = 1, size = sizeof(value);
+    if (RegGetValueA(HKEY_CURRENT_USER, kAppKey, shortcut_setting_name(which),
+                     RRF_RT_REG_DWORD, NULL, &value, &size) == ERROR_SUCCESS)
+        return value != 0;
+    return 1;
+}
+
+static void shortcut_setting_set(int which, int enabled)
+{
+    if (g_dev)
+        return; /* DEV gate */
+    HKEY key = NULL;
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, kAppKey, 0, NULL, 0, KEY_SET_VALUE, NULL,
+                        &key, NULL) != ERROR_SUCCESS)
+        return;
+    DWORD value = enabled ? 1 : 0;
+    RegSetValueExA(key, shortcut_setting_name(which), 0, REG_DWORD,
+                   (const BYTE *)&value, sizeof(value));
+    RegCloseKey(key);
+}
+
+static int shortcut_exists_in(int csidl, const WCHAR *name);
+
+static int shortcut_is_enabled(int which)
+{
+    if (g_dev)
+        return g_dev_shortcut[which] ? 1 : 0;
+    return shortcut_setting_get(which);
 }
 
 /* Pulls every slider and combo from the monitor. */
@@ -2411,6 +2493,111 @@ static void center_window(HWND hwnd)
     SetWindowPos(hwnd, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+/* Window placement persistence (rect + maximized), clamped to work area. */
+static RECT placement_clamp_rect(RECT rc)
+{
+    RECT work;
+    int mon_work_valid = 0;
+    HMONITOR mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoA(mon, &mi)) {
+        work = mi.rcWork;
+        mon_work_valid = 1;
+    }
+    if (!mon_work_valid && !SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0)) {
+        work.left = 0;
+        work.top = 0;
+        work.right = GetSystemMetrics(SM_CXSCREEN);
+        work.bottom = GetSystemMetrics(SM_CYSCREEN);
+    }
+    int ww = work.right - work.left, wh = work.bottom - work.top;
+    int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    if (w > ww) w = ww;
+    if (h > wh) h = wh;
+    int x = rc.left, y = rc.top;
+    if (x < work.left) x = work.left;
+    if (y < work.top) y = work.top;
+    if (x + w > work.right) x = work.right - w;
+    if (y + h > work.bottom) y = work.bottom - h;
+    if (x < work.left) x = work.left;
+    if (y < work.top) y = work.top;
+    rc.left = x;
+    rc.top = y;
+    rc.right = x + w;
+    rc.bottom = y + h;
+    return rc;
+}
+
+static int load_window_placement(RECT *out, int *maximized)
+{
+    DWORD left, top, right, bottom, maxed = 0, size;
+    if (g_dev || !out)
+        return 0;
+    size = sizeof(left);
+    if (RegGetValueA(HKEY_CURRENT_USER, kAppKey, "WinLeft", RRF_RT_REG_DWORD, NULL,
+                     &left, &size) != ERROR_SUCCESS)
+        return 0;
+    size = sizeof(top);
+    if (RegGetValueA(HKEY_CURRENT_USER, kAppKey, "WinTop", RRF_RT_REG_DWORD, NULL,
+                     &top, &size) != ERROR_SUCCESS)
+        return 0;
+    size = sizeof(right);
+    if (RegGetValueA(HKEY_CURRENT_USER, kAppKey, "WinRight", RRF_RT_REG_DWORD, NULL,
+                     &right, &size) != ERROR_SUCCESS)
+        return 0;
+    size = sizeof(bottom);
+    if (RegGetValueA(HKEY_CURRENT_USER, kAppKey, "WinBottom", RRF_RT_REG_DWORD, NULL,
+                     &bottom, &size) != ERROR_SUCCESS)
+        return 0;
+    RECT rc = { (LONG)(int)left, (LONG)(int)top, (LONG)(int)right, (LONG)(int)bottom };
+    if (rc.right - rc.left < S(200) || rc.bottom - rc.top < S(200))
+        return 0;
+    RECT work;
+    if (!SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0))
+        return 0;
+    RECT inter;
+    if (!IntersectRect(&inter, &rc, &work))
+        return 0;
+    *out = placement_clamp_rect(rc);
+    size = sizeof(maxed);
+    RegGetValueA(HKEY_CURRENT_USER, kAppKey, "WinMaximized", RRF_RT_REG_DWORD, NULL,
+                 &maxed, &size);
+    if (maximized)
+        *maximized = maxed != 0;
+    return 1;
+}
+
+static void save_window_placement(HWND hwnd)
+{
+    RECT rc;
+    HKEY key = NULL;
+    WINDOWPLACEMENT wp;
+    int maximized = 0;
+    if (g_dev || !hwnd || !IsWindow(hwnd))
+        return; /* DEV wall: no placement writes */
+    wp.length = sizeof(wp);
+    if (GetWindowPlacement(hwnd, &wp))
+        maximized = wp.showCmd == SW_SHOWMAXIMIZED || wp.flags & WPF_RESTORETOMAXIMIZED;
+    if (maximized) {
+        rc = wp.rcNormalPosition;
+    } else if (!GetWindowRect(hwnd, &rc)) {
+        return;
+    }
+    if (IsIconic(hwnd))
+        rc = wp.rcNormalPosition;
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, kAppKey, 0, NULL, 0, KEY_SET_VALUE, NULL,
+                        &key, NULL) != ERROR_SUCCESS)
+        return;
+    DWORD vals[5] = { (DWORD)(int)rc.left, (DWORD)(int)rc.top, (DWORD)(int)rc.right,
+                      (DWORD)(int)rc.bottom, maximized ? 1u : 0u };
+    static const char *const names[5] = { "WinLeft", "WinTop", "WinRight", "WinBottom",
+                                          "WinMaximized" };
+    for (int i = 0; i < 5; ++i)
+        RegSetValueExA(key, names[i], 0, REG_DWORD, (const BYTE *)&vals[i], sizeof(DWORD));
+    RegCloseKey(key);
+}
+
 static void unsilence(HWND hwnd);
 
 static void force_foreground(HWND hwnd)
@@ -2436,13 +2623,10 @@ static void show_main_window(HWND hwnd)
 {
     if (hwnd == g_main)
         unsilence(hwnd);
-    if (IsIconic(hwnd)) {
+    if (IsIconic(hwnd))
         ShowWindow(hwnd, SW_RESTORE);
-        center_window(hwnd);
-    } else {
-        center_window(hwnd);
+    else
         ShowWindow(hwnd, SW_SHOW);
-    }
     force_foreground(hwnd);
 }
 
@@ -2452,8 +2636,15 @@ enum {
     SET_ACT_NONE = 0,
     SET_ACT_REFRESH,
     SET_ACT_UPDATE,
-    SET_ACT_CLOSE
+    SET_ACT_CLOSE,
+    SET_ACT_STARTUP,
+    SET_ACT_DESKTOP,
+    SET_ACT_STARTMENU,
+    SET_ACT_REPO
 };
+
+#define SETTINGS_REPO_LABEL "LightMonitor on GitHub"
+#define SETTINGS_REPO_URL "https://github.com/LightSuite/LightMonitor"
 
 enum {
     SET_UPD_IDLE = 0,
@@ -2500,9 +2691,12 @@ typedef struct {
     int device_severity[4];
     char device_hint[192];
     int device_bad;
-    RECT rc_refresh, rc_update, rc_close;
-    RECT rc_header_card, rc_device_card, rc_update_card, rc_progress;
+    RECT rc_refresh, rc_update;
+    RECT rc_header_card, rc_device_card, rc_general_card, rc_update_card, rc_about_card;
+    RECT rc_progress;
     RECT rc_rows[4];
+    RECT rc_toggle[3];
+    RECT rc_repo;
 } SETTINGS_UI;
 
 static SETTINGS_UI g_settings;
@@ -3086,6 +3280,11 @@ static int settings_action_enabled(const SETTINGS_UI *s, int act)
         return !busy && s->state != SET_UPD_DONE;
     case SET_ACT_CLOSE:
         return !busy;
+    case SET_ACT_STARTUP:
+    case SET_ACT_DESKTOP:
+    case SET_ACT_STARTMENU:
+    case SET_ACT_REPO:
+        return 1;
     default:
         return 0;
     }
@@ -3151,7 +3350,7 @@ static int settings_button_width(void)
     static const char *const labels[] = {
         "Check for updates", "Retry check", "Checking...", "Download & install",
         "Cancel download", "Canceling...", "Installing...", "Update installed",
-        "Refresh check", "Close"
+        "Refresh check"
     };
     int width = S(UI_SETTINGS_BUTTON_MIN_W);
     for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i) {
@@ -3174,21 +3373,37 @@ static void settings_layout(SETTINGS_UI *s, int w, int h)
     const int header_h = S(UI_HEADER_CARD_H);
     const int device_top = header_top + header_h + S(UI_CARD_GAP);
     const int device_h = S(UI_DEVICE_CARD_H);
-    const int update_top = device_top + device_h + S(UI_CARD_GAP);
-    const int update_h = S(settings_update_has_progress(s) ? UI_UPDATE_CARD_PROGRESS_H
-                                                           : UI_UPDATE_CARD_H);
+    const int general_top = device_top + device_h + S(UI_CARD_GAP);
+    const int general_h = S(UI_GENERAL_CARD_H);
+    const int update_top = general_top + general_h + S(UI_CARD_GAP);
+    const int update_h = S(UI_UPDATE_CARD_PROGRESS_H);
+    const int about_top = update_top + update_h + S(UI_CARD_GAP);
+    const int about_h = S(UI_ABOUT_CARD_H);
     const int button_w = settings_button_width();
-    const int close_top = header_top + pad_y + (S(UI_HEADER_CONTENT_H) - title_h) / 2;
+    const int repo_text_w = ui_text_width(g_font, SETTINGS_REPO_LABEL);
+    const int repo_w = repo_text_w + S(24) > S(96) ? repo_text_w + S(24) : S(96);
     int rows_top, i;
     (void)h;
     s->rc_header_card = (RECT){ cx, header_top, w - cx, header_top + header_h };
     s->rc_device_card = (RECT){ cx, device_top, w - cx, device_top + device_h };
+    s->rc_general_card = (RECT){ cx, general_top, w - cx, general_top + general_h };
     s->rc_update_card = (RECT){ cx, update_top, w - cx, update_top + update_h };
+    s->rc_about_card = (RECT){ cx, about_top, w - cx, about_top + about_h };
     s->rc_refresh = (RECT){ btn_right - button_w, device_top + pad_y, btn_right,
                             device_top + pad_y + title_h };
     s->rc_update = (RECT){ btn_right - button_w, update_top + pad_y, btn_right,
                            update_top + pad_y + title_h };
-    s->rc_close = (RECT){ btn_right - button_w, close_top, btn_right, close_top + title_h };
+    {
+        int y = general_top + pad_y + title_h + S(UI_TITLE_GAP);
+        for (i = 0; i < 3; ++i) {
+            s->rc_toggle[i] = (RECT){ content_l, y + i * S(UI_SETTING_ROW_H), content_r,
+                                      y + (i + 1) * S(UI_SETTING_ROW_H) };
+        }
+    }
+    {
+        int y = about_top + about_h - pad_y - S(UI_BUTTON_H);
+        s->rc_repo = (RECT){ btn_right - repo_w, y, btn_right, y + S(UI_BUTTON_H) };
+    }
     rows_top = device_top + pad_y + title_h + S(UI_TITLE_GAP) + S(UI_BODY_LINE_H) +
                S(UI_LINE_GAP);
     for (i = 0; i < 4; ++i) {
@@ -3217,8 +3432,13 @@ static int settings_hit(const SETTINGS_UI *s, POINT p)
         return SET_ACT_REFRESH;
     if (settings_rect_has(&s->rc_update, p))
         return SET_ACT_UPDATE;
-    if (settings_rect_has(&s->rc_close, p))
-        return SET_ACT_CLOSE;
+    if (settings_rect_has(&s->rc_repo, p))
+        return SET_ACT_REPO;
+    for (int i = 0; i < 3; ++i) {
+        const RECT *r = &s->rc_toggle[i];
+        if (p.x >= r->left && p.x < r->right && p.y >= r->top && p.y < r->bottom)
+            return SET_ACT_STARTUP + i;
+    }
     return SET_ACT_NONE;
 }
 
@@ -3257,28 +3477,23 @@ static void settings_paint(HDC target, int w, int h, const SETTINGS_UI *s)
         return;
     settings_layout(&tmp, w, h);
 
-    /* Header card: title 20 display + 11 small subtitle, Close centered in the content block. */
+    /* Header card: title 20 display + small subtitle (caption X dismisses). */
     ui_draw_card(&c, tmp.rc_header_card.left, tmp.rc_header_card.top, tmp.rc_header_card.right,
                  tmp.rc_header_card.bottom);
     {
         int text_left = tmp.rc_header_card.left + S(UI_CARD_INSET);
-        int text_right = tmp.rc_close.left - S(UI_TITLE_BUTTON_GAP);
+        int text_right = right;
         int title_top = tmp.rc_header_card.top + pad_y;
         int sub_top = title_top + S(UI_HEADER_TITLE_H) + S(UI_HEADER_TEXT_GAP);
         canvas_text_font(&c, g_font_header, "Settings",
                          (RECT){ text_left, title_top, text_right,
                                  title_top + S(UI_HEADER_TITLE_H) }, DT_LEFT, T.text);
-        snprintf(subtitle, sizeof(subtitle), "Device readiness and updates - LightMonitor v%s%s",
+        snprintf(subtitle, sizeof(subtitle), "Device readiness, integration and updates - LightMonitor v%s%s",
                  LIGHTMONITOR_VERSION_ANSI, g_dev ? " (DEV)" : "");
         canvas_text_font(&c, g_font_small_ui, subtitle,
                          (RECT){ text_left, sub_top, text_right, sub_top + S(UI_HEADER_SUB_H) },
                          DT_LEFT | DT_END_ELLIPSIS, T.text2);
     }
-    ui_draw_button(&c, tmp.rc_close, "Close",
-                   settings_action_enabled(s, SET_ACT_CLOSE),
-                   s->pressed_action == SET_ACT_CLOSE,
-                   s->hover_action == SET_ACT_CLOSE,
-                   focus_now && s->focus_action == SET_ACT_CLOSE);
 
     /* Device readiness card: title row action + summary + status rows + hint. */
     ui_draw_card(&c, tmp.rc_device_card.left, tmp.rc_device_card.top, tmp.rc_device_card.right,
@@ -3323,6 +3538,33 @@ static void settings_paint(HDC target, int w, int h, const SETTINGS_UI *s)
                          s->device_bad ? T.bad : T.text2);
     }
 
+    /* General/Integration card: three standard 40x20 toggle rows. */
+    ui_draw_card(&c, tmp.rc_general_card.left, tmp.rc_general_card.top, tmp.rc_general_card.right,
+                 tmp.rc_general_card.bottom);
+    {
+        static const char *const labels[3] = { "Start with Windows", "Desktop shortcut",
+                                               "Start Menu shortcut" };
+        const int state[3] = { startup_is_enabled(), shortcut_is_enabled(SHORTCUT_DESKTOP),
+                               shortcut_is_enabled(SHORTCUT_STARTMENU) };
+        int title_top = tmp.rc_general_card.top + pad_y;
+        canvas_text_font(&c, g_font_small_strong, "General",
+                         (RECT){ left, title_top, right, title_top + title_h },
+                         DT_LEFT | DT_END_ELLIPSIS, T.text2);
+        for (int i = 0; i < 3; ++i) {
+            const RECT *row = &tmp.rc_toggle[i];
+            int act = SET_ACT_STARTUP + i;
+            int tw = S(UI_TOGGLE_W), th = S(UI_TOGGLE_H);
+            int tx = row->right - tw;
+            int ty = row->top + (row->bottom - row->top - th) / 2;
+            int hot = s->hover_action == act;
+            canvas_text_font(&c, g_font, labels[i],
+                             (RECT){ row->left, row->top, tx - S(12), row->bottom },
+                             DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS, T.text);
+            ui_draw_toggle(&c, tx, ty, state[i], hot,
+                           focus_now && s->focus_action == act);
+        }
+    }
+
     /* Updates card: adaptive button in title row, status/detail below, progress in body. */
     ui_draw_card(&c, tmp.rc_update_card.left, tmp.rc_update_card.top, tmp.rc_update_card.right,
                  tmp.rc_update_card.bottom);
@@ -3364,7 +3606,39 @@ static void settings_paint(HDC target, int w, int h, const SETTINGS_UI *s)
             }
         }
     }
+
+    /* About & credits card: product/version, author, license, family/repo links. */
+    ui_draw_card(&c, tmp.rc_about_card.left, tmp.rc_about_card.top, tmp.rc_about_card.right,
+                 tmp.rc_about_card.bottom);
+    {
+        int title_top = tmp.rc_about_card.top + pad_y;
+        int line1_top = title_top + title_h + S(UI_TITLE_GAP);
+        int line2_top = line1_top + S(UI_BODY_LINE_H) + S(UI_LINE_GAP);
+        char ver[96];
+        canvas_text_font(&c, g_font_small_strong, "About & credits",
+                         (RECT){ left, title_top, right, title_top + title_h },
+                         DT_LEFT | DT_END_ELLIPSIS, T.text2);
+        snprintf(ver, sizeof(ver), "LightMonitor %s", LIGHTMONITOR_VERSION_ANSI);
+        canvas_text_font(&c, g_font, ver,
+                         (RECT){ left, line1_top, right, line1_top + S(UI_BODY_LINE_H) },
+                         DT_LEFT | DT_END_ELLIPSIS, T.text);
+        canvas_text_font(&c, g_font_small_ui, "Created by Daniel Khadour  |  MIT License",
+                         (RECT){ left, line2_top, right, line2_top + S(UI_SMALL_LINE_H) },
+                         DT_LEFT | DT_END_ELLIPSIS, T.text2);
+        ui_draw_button(&c, tmp.rc_repo, SETTINGS_REPO_LABEL,
+                       settings_action_enabled(s, SET_ACT_REPO),
+                       s->pressed_action == SET_ACT_REPO,
+                       s->hover_action == SET_ACT_REPO,
+                       focus_now && s->focus_action == SET_ACT_REPO);
+    }
     canvas_end(&c, 0, 0);
+}
+
+static void settings_open_link(const char *url)
+{
+    if (g_dev || !url)
+        return; /* DEV wall: explicit links blocked */
+    ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL);
 }
 
 static void settings_do_action(HWND hwnd, SETTINGS_UI *s, int action)
@@ -3400,18 +3674,44 @@ static void settings_do_action(HWND hwnd, SETTINGS_UI *s, int action)
                 g_settings_hwnd = NULL;
         }
         break;
+    case SET_ACT_STARTUP:
+        if (hwnd)
+            InvalidateRect(hwnd, NULL, FALSE);
+        startup_set_enabled(!startup_is_enabled());
+        if (hwnd) {
+            InvalidateRect(hwnd, NULL, FALSE);
+            if (g_main && IsWindow(g_main)) {
+                HWND ctl = GetDlgItem(g_main, ID_STARTUP);
+                if (ctl)
+                    InvalidateRect(ctl, NULL, FALSE);
+            }
+        }
+        break;
+    case SET_ACT_DESKTOP:
+    case SET_ACT_STARTMENU: {
+        int which = action == SET_ACT_DESKTOP ? SHORTCUT_DESKTOP : SHORTCUT_STARTMENU;
+        shortcut_set_enabled(which, !shortcut_is_enabled(which));
+        if (hwnd)
+            InvalidateRect(hwnd, NULL, FALSE);
+        break;
+    }
+    case SET_ACT_REPO:
+        settings_open_link(SETTINGS_REPO_URL);
+        break;
     }
 }
 
 static int settings_cycle_focus(SETTINGS_UI *s, int direction)
 {
-    static const int order[3] = { SET_ACT_REFRESH, SET_ACT_UPDATE, SET_ACT_CLOSE };
+    static const int order[7] = { SET_ACT_REFRESH, SET_ACT_STARTUP, SET_ACT_DESKTOP,
+                                  SET_ACT_STARTMENU, SET_ACT_UPDATE, SET_ACT_REPO,
+                                  SET_ACT_CLOSE };
     int idx = 0;
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 7; ++i)
         if (order[i] == s->focus_action)
             idx = i;
-    for (int step = 0; step < 3; ++step) {
-        idx = (idx + direction + 3) % 3;
+    for (int step = 0; step < 8; ++step) {
+        idx = (idx + direction + 8) % 8;
         if (settings_action_enabled(s, order[idx])) {
             s->focus_action = order[idx];
             return 1;
@@ -4578,6 +4878,8 @@ static void show_tray_context_menu(HWND hwnd)
         return;
     AppendMenuA(menu, MF_STRING | (tray_mini_enabled() ? MF_CHECKED : MF_UNCHECKED),
                 ID_TRAY_SHOW_MINI, "Show quick panel");
+    AppendMenuA(menu, MF_STRING | (startup_is_enabled() ? MF_CHECKED : MF_UNCHECKED),
+                ID_TRAY_STARTUP, "Start with Windows");
     AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuA(menu, MF_STRING, ID_TRAY_SETTINGS, "Settings...");
     AppendMenuA(menu, MF_STRING, ID_QUIT, "Quit");
@@ -4590,6 +4892,8 @@ static void show_tray_context_menu(HWND hwnd)
     PostMessageA(hwnd, WM_NULL, 0, 0);
     if (cmd == ID_TRAY_SHOW_MINI)
         tray_mini_set(!tray_mini_enabled());
+    else if (cmd == ID_TRAY_STARTUP)
+        startup_set_enabled(!startup_is_enabled());
     else if (cmd == ID_TRAY_SETTINGS)
         settings_open(hwnd);
     else if (cmd == ID_QUIT)
@@ -4847,8 +5151,9 @@ static void create_controls(HWND hwnd)
         g_button_proc = subclass(reset_sw, button_proc);
     }
 
+    /* Main window startup toggle label: standard "Start with Windows". */
     {
-        HWND startup = CreateWindowExA(0, "BUTTON", "Start on startup (minimized)",
+        HWND startup = CreateWindowExA(0, "BUTTON", "Start with Windows",
                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
                                        0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ID_STARTUP, inst, NULL);
         g_button_proc = subclass(startup, button_proc);
@@ -5097,7 +5402,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (id == ID_STARTUP && code == BN_CLICKED) {
             int enable = !startup_is_enabled();
             if (startup_set_enabled(enable)) {
-                set_status(enable ? "Start on startup enabled" : "Start on startup disabled");
+                set_status(enable ? "Start with Windows enabled" : "Start with Windows disabled");
             } else {
                 set_status("Could not update startup setting");
             }
@@ -5199,11 +5504,17 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return hit;
     }
 
+    case WM_EXITSIZEMOVE:
+        save_window_placement(hwnd);
+        return 0;
+
     case WM_CLOSE:
+        save_window_placement(hwnd);
         ShowWindow(hwnd, SW_HIDE);
         return 0;
 
     case WM_DESTROY:
+        save_window_placement(hwnd);
         KillTimer(hwnd, TIMER_LINK);
         release_monitor_handle();
         remove_tray_icon();
@@ -5213,7 +5524,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
-static void ensure_shortcut(int csidl)
+static int ensure_shortcut(int csidl)
 {
     WCHAR folder[MAX_PATH];
     WCHAR exe[MAX_PATH];
@@ -5222,11 +5533,12 @@ static void ensure_shortcut(int csidl)
     WCHAR *slash;
     HRESULT hr;
     IShellLinkW *sl = NULL;
+    int saved = 0;
 
     if (!SHGetSpecialFolderPathW(NULL, folder, csidl, FALSE))
-        return;
+        return 0;
     if (!GetModuleFileNameW(NULL, exe, MAX_PATH))
-        return;
+        return 0;
     wsprintfW(link, L"%s\\LightMonitor.lnk", folder);
     lstrcpynW(dir, exe, MAX_PATH);
     slash = wcsrchr(dir, L'\\');
@@ -5243,13 +5555,14 @@ static void ensure_shortcut(int csidl)
         sl->lpVtbl->SetIconLocation(sl, exe, 0);
         sl->lpVtbl->SetDescription(sl, L"LightMonitor");
         if (SUCCEEDED(sl->lpVtbl->QueryInterface(sl, &IID_IPersistFile, (void **)&pf))) {
-            pf->lpVtbl->Save(pf, link, TRUE);
+            saved = SUCCEEDED(pf->lpVtbl->Save(pf, link, TRUE));
             pf->lpVtbl->Release(pf);
         }
         sl->lpVtbl->Release(sl);
     }
     if (SUCCEEDED(hr))
         CoUninitialize();
+    return saved;
 }
 
 static int shortcut_exists_in(int csidl, const WCHAR *name)
@@ -5262,15 +5575,57 @@ static int shortcut_exists_in(int csidl, const WCHAR *name)
     return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
 }
 
+static int remove_shortcut_in(int csidl, const WCHAR *name)
+{
+    WCHAR folder[MAX_PATH];
+    WCHAR path[MAX_PATH];
+    if (!SHGetSpecialFolderPathW(NULL, folder, csidl, FALSE))
+        return 1;
+    wsprintfW(path, L"%s\\%s", folder, name);
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+        return 1;
+    if (DeleteFileW(path))
+        return 1;
+    return GetLastError() == ERROR_FILE_NOT_FOUND ||
+           GetLastError() == ERROR_PATH_NOT_FOUND;
+}
+
+static int shortcut_set_enabled(int which, int enable)
+{
+    if (g_dev) {
+        g_dev_shortcut[which] = enable ? 1 : 0; /* DEV wall: no shortcut writes */
+        return 1;
+    }
+    int user_csidl = which == SHORTCUT_DESKTOP ? CSIDL_DESKTOPDIRECTORY : CSIDL_PROGRAMS;
+    int pub_csidl = which == SHORTCUT_DESKTOP ? CSIDL_COMMON_DESKTOPDIRECTORY
+                                              : CSIDL_COMMON_PROGRAMS;
+    int ok = 1;
+    if (enable) {
+        ok = ensure_shortcut(user_csidl) ||
+             shortcut_exists_in(user_csidl, L"LightMonitor.lnk");
+    } else {
+        ok = remove_shortcut_in(user_csidl, L"LightMonitor.lnk");
+        /* Own public shortcut is removed only when the user can write there. */
+        remove_shortcut_in(pub_csidl, L"LightMonitor.lnk");
+    }
+    shortcut_setting_set(which, enable);
+    return ok;
+}
+
 static void ensure_shortcuts(void)
 {
     if (g_dev)
         return; /* DEV gate: no shortcut writes */
-    /* All-users installs keep only the machine-wide shortcuts that setup
-       creates; portable runs (no machine-wide links) keep per-user ones. */
-    if (!shortcut_exists_in(CSIDL_COMMON_DESKTOPDIRECTORY, L"LightMonitor.lnk"))
+    /* Respect the per-shortcut preferences (default ON for existing installs)
+       and never recreate a shortcut the user turned off. All-users installs
+       keep only the machine-wide shortcuts that setup creates. */
+    if (shortcut_setting_get(SHORTCUT_DESKTOP) &&
+        !shortcut_exists_in(CSIDL_COMMON_DESKTOPDIRECTORY, L"LightMonitor.lnk") &&
+        !shortcut_exists_in(CSIDL_DESKTOPDIRECTORY, L"LightMonitor.lnk"))
         ensure_shortcut(CSIDL_DESKTOPDIRECTORY);
-    if (!shortcut_exists_in(CSIDL_COMMON_PROGRAMS, L"LightMonitor.lnk"))
+    if (shortcut_setting_get(SHORTCUT_STARTMENU) &&
+        !shortcut_exists_in(CSIDL_COMMON_PROGRAMS, L"LightMonitor.lnk") &&
+        !shortcut_exists_in(CSIDL_PROGRAMS, L"LightMonitor.lnk"))
         ensure_shortcut(CSIDL_PROGRAMS);
 }
 
@@ -5476,11 +5831,22 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
         SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_icon_small);
 
     apply_window_theme(hwnd);
-    center_window(hwnd);
+    {
+        RECT saved;
+        int maximized = 0;
+        if (load_window_placement(&saved, &maximized)) {
+            SetWindowPos(hwnd, NULL, saved.left, saved.top, saved.right - saved.left,
+                         saved.bottom - saved.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            if (maximized)
+                ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+        } else {
+            center_window(hwnd);
+        }
+    }
     if (start_hidden) {
         ShowWindow(hwnd, SW_HIDE);
     } else {
-        ShowWindow(hwnd, show);
+        ShowWindow(hwnd, IsZoomed(hwnd) ? SW_SHOWMAXIMIZED : show);
         UpdateWindow(hwnd);
         force_foreground(hwnd);
     }

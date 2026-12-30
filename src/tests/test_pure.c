@@ -211,6 +211,16 @@ static int test_dev_gates(void)
     EXPECT(startup_set_enabled(0) == 1 && startup_is_enabled() == 0);
     startup_refresh_existing();
     startup_set_tray_flag(1);
+    /* Shortcut toggles are in-memory in DEV and never touch the filesystem. */
+    EXPECT(shortcut_is_enabled(SHORTCUT_DESKTOP) == 1 &&
+           shortcut_is_enabled(SHORTCUT_STARTMENU) == 1);
+    EXPECT(shortcut_set_enabled(SHORTCUT_DESKTOP, 0) == 1 &&
+           shortcut_is_enabled(SHORTCUT_DESKTOP) == 0);
+    EXPECT(shortcut_set_enabled(SHORTCUT_STARTMENU, 0) == 1 &&
+           shortcut_is_enabled(SHORTCUT_STARTMENU) == 0);
+    EXPECT(shortcut_set_enabled(SHORTCUT_DESKTOP, 1) == 1 &&
+           shortcut_set_enabled(SHORTCUT_STARTMENU, 1) == 1);
+    EXPECT(placement_clamp_rect((RECT){ -5000, -5000, -4600, -4700 }).left >= 0);
     r_after = RegGetValueA(HKEY_CURRENT_USER,
                            "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
                            "LightMonitor", RRF_RT_REG_SZ, &type, after, &sz_after);
@@ -701,12 +711,12 @@ static int test_ui_scale(void)
     EXPECT(resolve_ui_dpi(0, 1920, 1040, UI_MAIN_W, UI_MAIN_H) == 96);
     EXPECT(resolve_ui_dpi(120, 0, 0, UI_MAIN_W, UI_MAIN_H) == 120);
     {
-        /* Settings outer rect = logical client 560x450 scaled by effective DPI
+        /* Settings outer rect = logical client 560x804 scaled by effective DPI
          * plus frame metrics computed at that same effective DPI. */
         const DWORD style = LM_SETTINGS_WINDOW_STYLE;
         static const int dpis[] = { 96, 120, 144, 192 };
         static const int cws[] = { 560, 700, 840, 1120 };
-        static const int chs[] = { 476, 595, 714, 952 };
+        static const int chs[] = { 818, 1023, 1227, 1636 };
         EXPECT((LM_MAIN_WINDOW_STYLE & WS_THICKFRAME) == 0);
         EXPECT((LM_SETTINGS_WINDOW_STYLE & WS_THICKFRAME) == 0);
         EXPECT((LM_MAIN_WINDOW_STYLE & WS_CAPTION) == WS_CAPTION);

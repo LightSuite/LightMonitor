@@ -1065,7 +1065,7 @@ static void paint_main(HDC dc)
     paint_draw_startup(dc, L.btn_startup.left, L.btn_startup.top,
                        L.btn_startup.right - L.btn_startup.left,
                        L.btn_startup.bottom - L.btn_startup.top,
-                       "Start on startup (minimized)", fm->startup_checked, 0, 0);
+                       "Start with Windows", fm->startup_checked, 0, 0);
     paint_draw_ui_button(dc, L.btn_refresh.left, L.btn_refresh.top,
                          L.btn_refresh.right - L.btn_refresh.left,
                          L.btn_refresh.bottom - L.btn_refresh.top,
@@ -1277,8 +1277,7 @@ static int check_text_regions(const DIB_DC *d, const char *screen)
         const int title_h = S(UI_TITLE_ROW_H);
         int summary_top, detail_top;
         settings_layout(&tmp, d->w, d->h);
-        r[n++] = (RECT){ left, tmp.rc_header_card.top + pad_y,
-                         tmp.rc_close.left - S(UI_TITLE_BUTTON_GAP),
+        r[n++] = (RECT){ left, tmp.rc_header_card.top + pad_y, right,
                          tmp.rc_header_card.top + pad_y + S(UI_HEADER_TITLE_H) };
         r[n++] = (RECT){ left, tmp.rc_device_card.top + pad_y,
                          tmp.rc_refresh.left - S(UI_TITLE_BUTTON_GAP),
@@ -1286,6 +1285,11 @@ static int check_text_regions(const DIB_DC *d, const char *screen)
         summary_top = tmp.rc_device_card.top + pad_y + title_h + S(UI_TITLE_GAP) +
                       S(UI_BODY_LINE_H) + S(UI_LINE_GAP);
         r[n++] = (RECT){ left + S(150), summary_top, right, summary_top + S(UI_ROW_H) };
+        r[n++] = (RECT){ left, tmp.rc_general_card.top + pad_y,
+                         tmp.rc_general_card.right - S(UI_CARD_INSET),
+                         tmp.rc_general_card.top + pad_y + title_h };
+        r[n++] = (RECT){ tmp.rc_toggle[0].left, tmp.rc_toggle[0].top,
+                         tmp.rc_toggle[0].right, tmp.rc_toggle[0].bottom };
         r[n++] = (RECT){ left, tmp.rc_update_card.top + pad_y,
                          tmp.rc_update.left - S(UI_TITLE_BUTTON_GAP),
                          tmp.rc_update_card.top + pad_y + title_h };
@@ -1293,7 +1297,10 @@ static int check_text_regions(const DIB_DC *d, const char *screen)
                      S(UI_BODY_LINE_H) + S(UI_LINE_GAP);
         r[n++] = (RECT){ left, detail_top, right, detail_top + S(UI_SMALL_LINE_H) };
         r[n++] = tmp.rc_update; /* adaptive update button, title row */
-        r[n++] = tmp.rc_close;  /* Close button */
+        r[n++] = (RECT){ left, tmp.rc_about_card.top + pad_y,
+                         tmp.rc_about_card.right - S(UI_CARD_INSET),
+                         tmp.rc_about_card.top + pad_y + title_h };
+        r[n++] = tmp.rc_repo; /* product GitHub button */
     } else {
         r[n++] = tray_shift_rect(&g_fake_flyout, scaled_rect(56, 15, 244, 20)); /* header */
         r[n++] = tray_shift_rect(&g_fake_flyout, scaled_rect(14, 33, 286, 15)); /* version */
@@ -1447,59 +1454,83 @@ static int settings_update_geometry_ok(int w)
     const int button_w = settings_button_width();
     const int title_h = S(UI_TITLE_ROW_H);
     const int button_h = S(UI_BUTTON_H);
-    const int close_top_expected = S(UI_HEADER_Y) + pad_y +
-                                   (S(UI_HEADER_CONTENT_H) - button_h) / 2;
+    const int repo_text_w = ui_text_width(g_font, SETTINGS_REPO_LABEL);
+    const int repo_w = repo_text_w + S(24) > S(96) ? repo_text_w + S(24) : S(96);
     RECT first = { 0, 0, 0, 0 };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         SETTINGS_UI s;
         const int progress = cases[i].state == SET_UPD_DOWNLOADING ||
                              cases[i].state == SET_UPD_VERIFYING ||
                              cases[i].state == SET_UPD_INSTALLING;
-        const int update_h = S(progress ? UI_UPDATE_CARD_PROGRESS_H : UI_UPDATE_CARD_H);
+        const int update_h = S(UI_UPDATE_CARD_PROGRESS_H);
         memset(&s, 0, sizeof(s));
         s.state = cases[i].state;
         s.update_available = cases[i].available;
         s.cancel_requested = cases[i].cancel;
         s.release.has_setup = cases[i].installable;
         settings_layout(&s, w, S(UI_SETTINGS_H));
-        /* Same button width/height/right edge; Close/Refresh/Update share one grid. */
+        /* Same button width/height/right edge; Refresh/Update share one grid. */
         if (expected_right != content_right ||
-            s.rc_update.right != expected_right || s.rc_close.right != expected_right ||
-            s.rc_refresh.right != expected_right ||
+            s.rc_update.right != expected_right || s.rc_refresh.right != expected_right ||
             s.rc_update.right - s.rc_update.left != button_w ||
             s.rc_refresh.right - s.rc_refresh.left != button_w ||
-            s.rc_close.right - s.rc_close.left != button_w ||
             s.rc_update.bottom - s.rc_update.top != button_h ||
             s.rc_refresh.bottom - s.rc_refresh.top != button_h ||
-            s.rc_close.bottom - s.rc_close.top != button_h)
+            s.rc_repo.right != expected_right ||
+            s.rc_repo.right - s.rc_repo.left != repo_w)
             return 0;
-        /* Section buttons centered on their title row; Close centered in the header block. */
+        /* Section buttons centered on their title row. */
         if (s.rc_refresh.top != s.rc_device_card.top + pad_y ||
             s.rc_update.top != s.rc_update_card.top + pad_y ||
             s.rc_refresh.top + s.rc_refresh.bottom !=
                 2 * (s.rc_device_card.top + pad_y) + title_h ||
             s.rc_update.top + s.rc_update.bottom !=
-                2 * (s.rc_update_card.top + pad_y) + title_h ||
-            s.rc_close.top != close_top_expected)
+                2 * (s.rc_update_card.top + pad_y) + title_h)
             return 0;
         /* Card margins 16 all around, 12 gap between cards, card heights from content. */
         if (s.rc_header_card.left != S(UI_CARD_X) || s.rc_header_card.right != w - S(UI_CARD_X) ||
             s.rc_device_card.left != s.rc_header_card.left ||
             s.rc_device_card.right != s.rc_header_card.right ||
+            s.rc_general_card.left != s.rc_header_card.left ||
+            s.rc_general_card.right != s.rc_header_card.right ||
             s.rc_update_card.left != s.rc_header_card.left ||
             s.rc_update_card.right != s.rc_header_card.right ||
+            s.rc_about_card.left != s.rc_header_card.left ||
+            s.rc_about_card.right != s.rc_header_card.right ||
             s.rc_header_card.top != S(UI_SETTINGS_PAD) ||
             s.rc_header_card.bottom - s.rc_header_card.top != S(UI_HEADER_CARD_H) ||
             s.rc_device_card.top - s.rc_header_card.bottom != gap ||
-            s.rc_update_card.top - s.rc_device_card.bottom != gap ||
+            s.rc_general_card.top - s.rc_device_card.bottom != gap ||
+            s.rc_update_card.top - s.rc_general_card.bottom != gap ||
+            s.rc_about_card.top - s.rc_update_card.bottom != gap ||
             s.rc_device_card.bottom - s.rc_device_card.top != S(UI_DEVICE_CARD_H) ||
-            s.rc_update_card.bottom - s.rc_update_card.top != update_h)
+            s.rc_general_card.bottom - s.rc_general_card.top != S(UI_GENERAL_CARD_H) ||
+            s.rc_update_card.bottom - s.rc_update_card.top != update_h ||
+            s.rc_about_card.bottom - s.rc_about_card.top != S(UI_ABOUT_CARD_H))
             return 0;
         /* Shared inner padding 16: all titles/body start at the same content x. */
         if (content_left != s.rc_header_card.left + S(UI_CARD_INSET) ||
             content_right != s.rc_header_card.right - S(UI_CARD_INSET) ||
             content_left != s.rc_device_card.left + S(UI_CARD_INSET) ||
-            content_left != s.rc_update_card.left + S(UI_CARD_INSET))
+            content_left != s.rc_general_card.left + S(UI_CARD_INSET) ||
+            content_left != s.rc_update_card.left + S(UI_CARD_INSET) ||
+            content_left != s.rc_about_card.left + S(UI_CARD_INSET))
+            return 0;
+        /* Toggle rows: 32 high, 40x20 switch right-aligned inside each row. */
+        for (int t = 0; t < 3; ++t) {
+            if (s.rc_toggle[t].left != content_left ||
+                s.rc_toggle[t].right != content_right ||
+                s.rc_toggle[t].bottom - s.rc_toggle[t].top != S(UI_SETTING_ROW_H) ||
+                s.rc_toggle[t].right - s.rc_toggle[t].left < S(UI_TOGGLE_W))
+                return 0;
+            if (t > 0 && s.rc_toggle[t].top - s.rc_toggle[t - 1].top != S(UI_SETTING_ROW_H))
+                return 0;
+        }
+        if (s.rc_toggle[2].bottom + pad_y != s.rc_general_card.bottom)
+            return 0;
+        /* About card: product repo button bottom-right, 32 high, bottom inset equals card padding. */
+        if (s.rc_repo.bottom + pad_y != s.rc_about_card.bottom ||
+            s.rc_repo.bottom - s.rc_repo.top != button_h)
             return 0;
         /* Readiness rows: same height, same x insets, icon/label/value on one axis. */
         if (s.rc_rows[0].top != s.rc_device_card.top + pad_y + title_h + S(UI_TITLE_GAP) +
@@ -1519,13 +1550,14 @@ static int settings_update_geometry_ok(int w)
         if (progress) {
             if (s.rc_progress.left != content_left || s.rc_progress.right != content_right ||
                 s.rc_progress.bottom - s.rc_progress.top != S(UI_PROGRESS_H) ||
-                s.rc_update_card.bottom - s.rc_progress.bottom != pad_y ||
-                s.rc_update_card.bottom + S(UI_SETTINGS_PAD) != S(UI_SETTINGS_H))
+                s.rc_update_card.bottom - s.rc_progress.bottom != pad_y)
                 return 0;
         } else if (s.rc_progress.left != s.rc_progress.right ||
                    s.rc_progress.top != s.rc_progress.bottom) {
             return 0;
         }
+        if (s.rc_about_card.bottom + S(UI_SETTINGS_PAD) != S(UI_SETTINGS_H))
+            return 0;
         /* All adaptive labels/states keep the exact same anchored button rect. */
         if (i == 0)
             first = s.rc_update;
@@ -1536,7 +1568,7 @@ static int settings_update_geometry_ok(int w)
     /* Shared width fits every label with UI_BUTTON_PAD_X on both sides. */
     {
         static const char *const labels[] = {
-            "Check for updates", "Download & install", "Refresh check", "Close",
+            "Check for updates", "Download & install", "Refresh check",
             "Retry check", "Checking...", "Cancel download", "Canceling...",
             "Installing...", "Update installed"
         };
@@ -1806,7 +1838,7 @@ static void flow_reset_controls(void)
     inp->count = (int)(sizeof(inputs) / sizeof(inputs[0]));
     inp->sel = -1;
     lstrcpynA(fx_add(FX_CTL_BUTTON, ID_SW_RESET)->text, "Reset", 64);
-    lstrcpynA(fx_add(FX_CTL_BUTTON, ID_STARTUP)->text, "Start on startup (minimized)", 64);
+    lstrcpynA(fx_add(FX_CTL_BUTTON, ID_STARTUP)->text, "Start with Windows", 64);
     lstrcpynA(fx_add(FX_CTL_BUTTON, ID_REFRESH)->text, "Refresh", 64);
     lstrcpynA(fx_add(FX_CTL_BUTTON, ID_SETTINGS)->text, "Settings", 64);
 }
@@ -2255,12 +2287,12 @@ static int flow_main_monitor_startup(const char *outdir, const char *flow)
           fx_text_is(g_fx_main_hwnd, "LightMonitor - FakeMon 27 4K UHD (DEV)") &&
           fx_reg_sz_is(devkey, "Monitor", "FakeMon 27 4K UHD"));
     flow_cmd(ID_STARTUP, BN_CLICKED);
-    FSTEP("main", 4, "startup checkbox ON in memory, Run key never written",
-          startup_is_enabled() && fx_text_is(g_status, "Start on startup enabled") &&
+    FSTEP("main", 4, "startup toggle ON in memory, Run key never written",
+          startup_is_enabled() && fx_text_is(g_status, "Start with Windows enabled") &&
           fx_reg_find(runkey, "LightMonitor") == NULL);
     flow_cmd(ID_STARTUP, BN_CLICKED);
-    FSTEP("main", 5, "startup checkbox OFF in memory, Run key still absent",
-          !startup_is_enabled() && fx_text_is(g_status, "Start on startup disabled") &&
+    FSTEP("main", 5, "startup toggle OFF in memory, Run key still absent",
+          !startup_is_enabled() && fx_text_is(g_status, "Start with Windows disabled") &&
           fx_reg_find(runkey, "LightMonitor") == NULL);
     g_fake_vcp[0x10] = 33;
     flow_cmd(ID_REFRESH, BN_CLICKED);
@@ -2710,24 +2742,32 @@ static void flow_settings_reset(void)
     settings_refresh_device_check();
 }
 
+static RECT *flow_settings_rect(int action)
+{
+    if (action == SET_ACT_REFRESH) return &g_settings.rc_refresh;
+    if (action == SET_ACT_UPDATE) return &g_settings.rc_update;
+    if (action == SET_ACT_STARTUP) return &g_settings.rc_toggle[0];
+    if (action == SET_ACT_DESKTOP) return &g_settings.rc_toggle[1];
+    if (action == SET_ACT_STARTMENU) return &g_settings.rc_toggle[2];
+    if (action == SET_ACT_REPO) return &g_settings.rc_repo;
+    return &g_settings.rc_refresh;
+}
+
 static int flow_settings_hover(int action)
 {
-    RECT *r = action == SET_ACT_REFRESH ? &g_settings.rc_refresh
-              : action == SET_ACT_UPDATE ? &g_settings.rc_update
-                                         : &g_settings.rc_close;
+    RECT *r = flow_settings_rect(action);
     POINT p;
     settings_layout(&g_settings, S(UI_SETTINGS_W), S(UI_SETTINGS_H));
     p.x = (r->left + r->right) / 2;
     p.y = (r->top + r->bottom) / 2;
+    g_settings.hover_action = SET_ACT_NONE;
     settings_wnd_proc(g_fx_settings_hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(p.x, p.y));
     return g_settings.hover_action;
 }
 
 static int flow_settings_click(int action)
 {
-    RECT *r = action == SET_ACT_REFRESH ? &g_settings.rc_refresh
-              : action == SET_ACT_UPDATE ? &g_settings.rc_update
-                                         : &g_settings.rc_close;
+    RECT *r = flow_settings_rect(action);
     POINT p;
     int hovered = flow_settings_hover(action);
     settings_layout(&g_settings, S(UI_SETTINGS_W), S(UI_SETTINGS_H));
@@ -2845,8 +2885,21 @@ static int flow_settings_updater(const char *outdir, const char *flow)
           updater_dev_mode() == 1 && g_settings.state == SET_UPD_ERROR &&
           (strstr(g_settings.detail, "DEV") != NULL ||
            strstr(g_settings.detail, "disabled") != NULL));
-    FSTEP("settings", 9, "Update button right edge matches Close/Refresh inset and stays anchored across states",
+    FSTEP("settings", 9, "Update button right edge matches Refresh inset and stays anchored across states",
           settings_update_geometry_ok(S(UI_SETTINGS_W)));
+    {
+        int h1 = flow_settings_click(SET_ACT_STARTUP);
+        int h2 = flow_settings_click(SET_ACT_DESKTOP);
+        int h3 = flow_settings_click(SET_ACT_STARTMENU);
+        FSTEP("settings", 10, "General toggles switch in memory (DEV wall, Run/shortcuts untouched)",
+              h1 == SET_ACT_STARTUP && startup_is_enabled() &&
+              h2 == SET_ACT_DESKTOP && !shortcut_is_enabled(SHORTCUT_DESKTOP) &&
+              h3 == SET_ACT_STARTMENU && !shortcut_is_enabled(SHORTCUT_STARTMENU) &&
+              g_dev_shortcut[0] == 0 && g_dev_shortcut[1] == 0);
+        int l1 = flow_settings_click(SET_ACT_REPO);
+        FSTEP("settings", 11, "About product GitHub button is clickable but blocked in DEV",
+              l1 == SET_ACT_REPO);
+    }
     if (settings_update_dir(updir, sizeof(updir))) {
         settings_clean_updates_dir(updir);
         RemoveDirectoryA(updir);
