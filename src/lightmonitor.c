@@ -40,6 +40,7 @@
 #define GLYPH_REFRESH      L"\uE72C"
 #define GLYPH_OPEN         L"\uE8A7"
 #define GLYPH_CHEVRON_DOWN L"\uE70D"
+#define GLYPH_CHEVRON_RIGHT L"\uE76C"
 #define GLYPH_CHECK_MARK   L"\uE73E"
 #define GLYPH_WARNING      L"\uE7BA"
 
@@ -206,6 +207,11 @@ static const char *dev_tray_flyout_class(void)
     return g_dev ? "LightMonitorTrayFlyout-DEV" : "LightMonitorTrayFlyout";
 }
 
+static const char *dev_tray_menu_class(void)
+{
+    return g_dev ? "LightMonitorTrayMenu-DEV" : "LightMonitorTrayMenu";
+}
+
 static const char *dev_settings_class(void)
 {
     return g_dev ? "LightMonitorSettings-DEV" : "LightMonitorSettings";
@@ -248,6 +254,7 @@ static int dev_identity_valid(void)
         return kAppKey && strcmp(kAppKey, kDevAppKey) == 0 &&
                strstr(dev_ui_mutex(), "-DEV") && strstr(dev_color_service_mutex(), "-DEV") &&
                strstr(dev_main_class(), "-DEV") && strstr(dev_tray_flyout_class(), "-DEV") &&
+               strstr(dev_tray_menu_class(), "-DEV") &&
                dev_aumid() && wcsstr(dev_aumid(), L"-DEV") &&
                strstr(dev_app_name(), "(DEV)") && strstr(title, "(DEV)");
     }
@@ -256,6 +263,7 @@ static int dev_identity_valid(void)
            strcmp(dev_color_service_mutex(), "Local\\LightMonitor.ColorService") == 0 &&
            strcmp(dev_main_class(), "LightMonitorWindow") == 0 &&
            strcmp(dev_tray_flyout_class(), "LightMonitorTrayFlyout") == 0 &&
+           strcmp(dev_tray_menu_class(), "LightMonitorTrayMenu") == 0 &&
            dev_aumid() == NULL && strcmp(dev_app_name(), "LightMonitor") == 0 &&
            strncmp(title, "LightMonitor - ", 15) == 0 && strstr(title, "(DEV)") == NULL;
 }
@@ -304,6 +312,9 @@ typedef struct {
     COLORREF good, warn, bad;
     /* Paint-derived tokens (no raw RGB() in paint code). */
     COLORREF thumb_edge, accent_hover;
+    /* Win11 custom popup menu surface tokens. */
+    COLORREF menu_text, menu_bg, menu_border, menu_hover, menu_sep;
+    COLORREF menu_disabled, menu_shortcut, menu_check;
 } THEME;
 
 /* Shared layout metrics (logical 96-DPI px), aligned with LightAPO pages. */
@@ -491,14 +502,16 @@ static void load_theme_mode(int force_dark)
                     RGB(196,196,196), RGB(96,205,255), RGB(0,0,0), RGB(55,55,55),
                     RGB(62,62,62), RGB(50,50,50), RGB(110,110,110), RGB(69,69,69),
                     RGB(29,29,29), RGB(72,72,72), RGB(61,61,61), RGB(50,50,50),
-                    RGB(108,203,95), RGB(252,225,0), RGB(255,153,164), 0, 0 };
+                    RGB(108,203,95), RGB(252,225,0), RGB(255,153,164), 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0 };
         T = d;
     } else {
         THEME l = { RGB(243,243,243), RGB(251,251,251), RGB(229,229,229), RGB(26,26,26),
                     RGB(96,96,96), RGB(0,95,184), RGB(255,255,255), RGB(255,255,255),
                     RGB(246,246,246), RGB(240,240,240), RGB(150,150,150), RGB(255,255,255),
                     RGB(229,229,229), RGB(210,210,210), RGB(246,246,246), RGB(240,240,240),
-                    RGB(15,123,15), RGB(157,93,0), RGB(196,43,28), 0, 0 };
+                    RGB(15,123,15), RGB(157,93,0), RGB(196,43,28), 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0 };
         T = l;
     }
 
@@ -518,6 +531,28 @@ static void load_theme_mode(int force_dark)
     T.bad = mix_color(T.bad, T.accent, 0.20);
     T.thumb_edge = g_dark ? T.border : RGB(204, 204, 204);
     T.accent_hover = mix_color(T.accent, RGB(255, 255, 255), 0.14);
+
+    if (g_dark) {
+        /* Win11 dark popup: flat ~#2C2C2C surface, subtle 1 px border, accent checks. */
+        T.menu_text = RGB(242, 242, 242);
+        T.menu_bg = mix_color(RGB(44, 44, 44), T.accent, 0.015);
+        T.menu_border = mix_color(mix_color(T.menu_bg, T.menu_text, 0.07), T.accent, 0.01);
+        T.menu_hover = mix_color(RGB(62, 64, 67), T.accent, 0.12);
+        T.menu_sep = mix_color(T.menu_bg, T.menu_text, 0.085);
+        T.menu_disabled = RGB(124, 124, 124);
+        T.menu_shortcut = RGB(160, 160, 160);
+        T.menu_check = T.accent;
+    } else {
+        /* Win11 light popup: near-white flat surface, hairline border, accent-tinted hover. */
+        T.menu_text = RGB(26, 26, 26);
+        T.menu_bg = mix_color(RGB(250, 250, 250), T.accent, 0.01);
+        T.menu_border = mix_color(mix_color(T.menu_bg, T.menu_text, 0.085), T.accent, 0.01);
+        T.menu_hover = mix_color(RGB(240, 240, 240), T.accent, 0.10);
+        T.menu_sep = mix_color(T.menu_bg, T.menu_text, 0.085);
+        T.menu_disabled = RGB(160, 160, 160);
+        T.menu_shortcut = RGB(96, 96, 96);
+        T.menu_check = T.accent;
+    }
 
     if (g_bg_brush) DeleteObject(g_bg_brush);
     if (g_card_brush) DeleteObject(g_card_brush);
@@ -4871,25 +4906,426 @@ static void show_tray_flyout_choice(HWND hwnd, POINT anchor)
         refresh_all(hwnd);
 }
 
+/* ---------------- custom Win11 tray context menu -------------------------
+ * Replaces the native square TrackPopupMenuEx with a rounded WS_POPUP surface
+ * painted through the shared CANVAS/theme/font primitives. Geometry, paint and
+ * hit-testing all read the same per-item rects. */
+
+#define TRAY_MENU_GLYPH_X 8
+#define TRAY_MENU_GLYPH_W 16
+#define TRAY_MENU_LABEL_X 32
+#define TRAY_MENU_RIGHT_PAD 16
+#define TRAY_MENU_ROW_H 32
+#define TRAY_MENU_SEP_H 8
+#define TRAY_MENU_PAD_Y 4
+#define TRAY_MENU_MIN_W 120
+#define TRAY_MENU_MAX_ITEMS 8
+#define TIMER_TRAY_MENU_ANIM 7
+
+typedef struct {
+    const char *label;
+    int id;
+    int separator;
+    int checked;
+    int enabled;
+    const char *accel;
+    int has_submenu;
+} TRAY_MENU_ITEM;
+
+typedef struct {
+    HWND owner, hwnd;
+    const TRAY_MENU_ITEM *items;
+    int count;
+    RECT rc[TRAY_MENU_MAX_ITEMS];
+    int width, height;
+    int hover, pressed;
+    int done, result;
+    int armed;
+    int animating;
+    DWORD anim_start;
+    int anim_from_y, anim_to_y;
+} TRAY_MENU_POPUP;
+
+static void tray_menu_layout(const TRAY_MENU_ITEM *items, int count, int *out_w, int *out_h,
+                             RECT *rcs)
+{
+    int max_w = S(TRAY_MENU_MIN_W);
+    int y = S(TRAY_MENU_PAD_Y);
+    *out_w = 0;
+    *out_h = 0;
+    for (int i = 0; i < count; i++) {
+        if (items[i].separator)
+            continue;
+        int w = S(TRAY_MENU_LABEL_X) + ui_text_width(g_font, items[i].label) +
+                S(TRAY_MENU_RIGHT_PAD);
+        if (items[i].accel && items[i].accel[0])
+            w += S(20) + ui_text_width(g_font_small, items[i].accel);
+        if (items[i].has_submenu)
+            w += S(28);
+        if (w > max_w)
+            max_w = w;
+    }
+    *out_w = max_w;
+    for (int i = 0; i < count; i++) {
+        const int h = items[i].separator ? S(TRAY_MENU_SEP_H) : S(TRAY_MENU_ROW_H);
+        if (items[i].separator)
+            rcs[i] = (RECT){ S(8), y, max_w - S(8), y + h };
+        else
+            rcs[i] = (RECT){ S(4), y, max_w - S(4), y + h };
+        y += h;
+    }
+    *out_h = y + S(TRAY_MENU_PAD_Y);
+}
+
+/* Monitor-bounds placement with a small safe edge guard. The menu starts at
+ * the cursor; when it would overflow the right/bottom edge it opens left/up
+ * anchored at the cursor (bottom = cursor.y) so the full rounded contour and
+ * shadow paint in front of the taskbar (TOPMOST popup), clamped to bounds. */
+static void tray_menu_place(const RECT *bounds, int w, int h, POINT anchor, int margin,
+                            int *out_x, int *out_y)
+{
+    int x = anchor.x;
+    int y = anchor.y;
+    if (x + w > bounds->right - margin)
+        x = anchor.x - w;
+    if (y + h > bounds->bottom - margin)
+        y = anchor.y - h;
+    if (x < bounds->left + margin)
+        x = bounds->left + margin;
+    if (x + w > bounds->right - margin)
+        x = bounds->right - margin - w;
+    if (y < bounds->top + margin)
+        y = bounds->top + margin;
+    if (y + h > bounds->bottom - margin)
+        y = bounds->bottom - margin - h;
+    *out_x = x;
+    *out_y = y;
+}
+
+static int tray_menu_item_at(const TRAY_MENU_POPUP *p, POINT pt)
+{
+    for (int i = 0; i < p->count && i < TRAY_MENU_MAX_ITEMS; i++) {
+        if (p->items[i].separator)
+            continue;
+        if (pt_in_rect(&p->rc[i], pt))
+            return i;
+    }
+    return -1;
+}
+
+static int tray_menu_step_enabled(const TRAY_MENU_POPUP *p, int from, int dir)
+{
+    if (p->count <= 0)
+        return -1;
+    int i = from < 0 ? (dir > 0 ? -1 : p->count) : from;
+    for (int step = 0; step < p->count; step++) {
+        i = (i + dir + p->count) % p->count;
+        if (!p->items[i].separator && p->items[i].enabled)
+            return i;
+    }
+    return -1;
+}
+
+static void tray_menu_paint(TRAY_MENU_POPUP *p, HDC target, int w, int h)
+{
+    CANVAS c;
+    if (!canvas_begin(&c, target, w, h, T.menu_bg))
+        return;
+    boxed(&c, 0, 0, w, h, S(6), T.menu_bg, T.menu_border);
+    for (int i = 0; i < p->count && i < TRAY_MENU_MAX_ITEMS; i++) {
+        const TRAY_MENU_ITEM *it = &p->items[i];
+        const RECT *row = &p->rc[i];
+        if (it->separator) {
+            const int mid = (row->top + row->bottom) / 2;
+            const int thick = S(1) < 1 ? 1 : S(1);
+            round_fill(&c, row->left, mid, row->right, mid + thick, 0, T.menu_sep);
+            continue;
+        }
+        const int hovered = i == p->hover && it->enabled;
+        const int pressed = i == p->pressed && hovered;
+        if (hovered) {
+            const COLORREF fill = pressed ? mix_color(T.menu_hover, T.menu_text, 0.06)
+                                          : T.menu_hover;
+            round_fill(&c, row->left, row->top + S(2), row->right, row->bottom - S(2),
+                       S(4), fill);
+        }
+        const COLORREF ink = it->enabled ? T.menu_text : T.menu_disabled;
+        if (it->checked) {
+            RECT check_rect = { S(TRAY_MENU_GLYPH_X), row->top,
+                                S(TRAY_MENU_GLYPH_X + TRAY_MENU_GLYPH_W), row->bottom };
+            canvas_text_w(&c, g_font_icon_small, GLYPH_CHECK_MARK, check_rect, DT_CENTER,
+                          T.menu_check);
+        }
+        int right_reserve = S(12);
+        if (it->accel && it->accel[0])
+            right_reserve = S(16) + ui_text_width(g_font_small, it->accel) + S(16);
+        else if (it->has_submenu)
+            right_reserve = S(34);
+        RECT label_rect = { S(TRAY_MENU_LABEL_X), row->top, w - right_reserve, row->bottom };
+        canvas_text_font(&c, g_font, it->label, label_rect,
+                         DT_LEFT | DT_END_ELLIPSIS, ink);
+        if (it->accel && it->accel[0]) {
+            RECT accel_rect = { row->left, row->top, w - S(16), row->bottom };
+            canvas_text_font(&c, g_font_small, it->accel, accel_rect,
+                             DT_RIGHT | DT_END_ELLIPSIS,
+                             it->enabled ? T.menu_shortcut : T.menu_disabled);
+        }
+        if (it->has_submenu) {
+            RECT chev = { w - S(26), row->top, w - S(8), row->bottom };
+            canvas_text_w(&c, g_font_icon_small, GLYPH_CHEVRON_RIGHT, chev, DT_CENTER,
+                          T.menu_check);
+        }
+    }
+    canvas_end(&c, 0, 0);
+}
+
+static LRESULT CALLBACK tray_menu_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    TRAY_MENU_POPUP *p = (TRAY_MENU_POPUP *)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
+    if (msg == WM_NCCREATE) {
+        CREATESTRUCTA *cs = (CREATESTRUCTA *)lp;
+        p = (TRAY_MENU_POPUP *)cs->lpCreateParams;
+        p->hwnd = hwnd;
+        SetWindowLongPtrA(hwnd, GWLP_USERDATA, (LONG_PTR)p);
+        return TRUE;
+    }
+    if (!p)
+        return DefWindowProcA(hwnd, msg, wp, lp);
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        RECT rc;
+        HDC dc = BeginPaint(hwnd, &ps);
+        GetClientRect(hwnd, &rc);
+        tray_menu_paint(p, dc, rc.right - rc.left, rc.bottom - rc.top);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_TIMER:
+        if (wp == TIMER_TRAY_MENU_ANIM && p->animating) {
+            const double t_raw = (double)(GetTickCount() - p->anim_start) / 150.0;
+            const double t = t_raw > 1.0 ? 1.0 : (t_raw < 0.0 ? 0.0 : t_raw);
+            const double ease = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);
+            int alpha = 1 + (int)(254.0 * ease + 0.5);
+            if (alpha < 1) alpha = 1;
+            if (alpha > 255) alpha = 255;
+            const int y = p->anim_from_y +
+                          (int)((p->anim_to_y - p->anim_from_y) * ease + 0.5);
+            RECT wr;
+            GetWindowRect(hwnd, &wr);
+            SetWindowPos(hwnd, HWND_TOPMOST, wr.left, y, 0, 0,
+                         SWP_NOSIZE | SWP_NOACTIVATE);
+            SetLayeredWindowAttributes(hwnd, 0, (BYTE)alpha, LWA_ALPHA);
+            if (t >= 1.0) {
+                KillTimer(hwnd, TIMER_TRAY_MENU_ANIM);
+                p->animating = 0;
+            }
+        }
+        return 0;
+    case WM_MOUSEMOVE: {
+        POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        const int idx = tray_menu_item_at(p, pt);
+        const int hover = idx >= 0 && p->items[idx].enabled ? idx : -1;
+        if (hover != p->hover) {
+            p->hover = hover;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
+    }
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN: {
+        POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        const int idx = tray_menu_item_at(p, pt);
+        if (msg == WM_RBUTTONDOWN || idx < 0 || !p->items[idx].enabled) {
+            p->done = 1;
+            p->result = 0;
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        p->pressed = idx;
+        p->hover = idx;
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        const int idx = tray_menu_item_at(p, pt);
+        if (p->pressed >= 0 && idx == p->pressed && idx >= 0 && p->items[idx].enabled) {
+            p->result = p->items[idx].id;
+            p->done = 1;
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        p->pressed = -1;
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    }
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE || wp == VK_LEFT) {
+            p->done = 1;
+            p->result = 0;
+            DestroyWindow(hwnd);
+        } else if (wp == VK_UP || wp == VK_DOWN) {
+            p->hover = tray_menu_step_enabled(p, p->hover, wp == VK_DOWN ? 1 : -1);
+            InvalidateRect(hwnd, NULL, FALSE);
+        } else if (wp == VK_RETURN || wp == VK_RIGHT) {
+            if (p->hover >= 0 && p->hover < p->count && p->items[p->hover].enabled &&
+                !p->items[p->hover].has_submenu) {
+                p->result = p->items[p->hover].id;
+                p->done = 1;
+                DestroyWindow(hwnd);
+            }
+        }
+        return 0;
+    case WM_ACTIVATE:
+        if (p->armed && LOWORD(wp) == WA_INACTIVE && !p->done) {
+            p->done = 1;
+            PostMessageA(hwnd, WM_CLOSE, 0, 0);
+        }
+        return 0;
+    case WM_CAPTURECHANGED:
+        if (p->armed && !p->done && (HWND)lp != hwnd) {
+            p->done = 1;
+            PostMessageA(hwnd, WM_CLOSE, 0, 0);
+        }
+        return 0;
+    case WM_CLOSE:
+        p->done = 1;
+        ReleaseCapture();
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        KillTimer(hwnd, TIMER_TRAY_MENU_ANIM);
+        p->done = 1;
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static int show_tray_popup_menu(HWND owner, const TRAY_MENU_ITEM *items, int count)
+{
+    static int registered;
+    if (!owner || !items || count <= 0 || count > TRAY_MENU_MAX_ITEMS)
+        return 0;
+    const char *cls = dev_tray_menu_class();
+    if (!registered) {
+        WNDCLASSEXA wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = sizeof(wc);
+        wc.style = CS_DROPSHADOW | CS_HREDRAW | CS_VREDRAW;
+        wc.lpfnWndProc = tray_menu_proc;
+        wc.hInstance = GetModuleHandleA(NULL);
+        wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
+        wc.lpszClassName = cls;
+        if (!RegisterClassExA(&wc))
+            return 0;
+        registered = 1;
+    }
+
+    TRAY_MENU_POPUP p;
+    memset(&p, 0, sizeof(p));
+    p.owner = owner;
+    p.items = items;
+    p.count = count;
+    p.hover = -1;
+    p.pressed = -1;
+    tray_menu_layout(items, count, &p.width, &p.height, p.rc);
+
+    POINT anchor;
+    GetCursorPos(&anchor);
+    RECT bounds;
+    HMONITOR mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoA(mon, &mi)) {
+        bounds = mi.rcMonitor;
+    } else {
+        bounds.left = 0;
+        bounds.top = 0;
+        bounds.right = GetSystemMetrics(SM_CXSCREEN);
+        bounds.bottom = GetSystemMetrics(SM_CYSCREEN);
+    }
+    int x = 0, y = 0;
+    tray_menu_place(&bounds, p.width, p.height, anchor, S(8), &x, &y);
+
+    SetForegroundWindow(owner);
+    HWND hwnd = CreateWindowExA(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, cls, "", WS_POPUP,
+                                x, y, p.width, p.height,
+                                owner, NULL, GetModuleHandleA(NULL), &p);
+    if (!hwnd)
+        return 0;
+
+    BOOL anim_enabled = TRUE;
+    if (!SystemParametersInfoA(SPI_GETCLIENTAREAANIMATION, 0, &anim_enabled, 0))
+        anim_enabled = TRUE;
+    if (anim_enabled) {
+        const LONG_PTR ex = GetWindowLongPtrA(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrA(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+        p.anim_to_y = y;
+        p.anim_from_y = y - S(4);
+        p.anim_start = GetTickCount();
+        p.animating = 1;
+        SetWindowPos(hwnd, HWND_TOPMOST, x, p.anim_from_y, 0, 0,
+                     SWP_NOSIZE | SWP_NOACTIVATE);
+        SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA);
+        ShowWindow(hwnd, SW_SHOWNA);
+        SetTimer(hwnd, TIMER_TRAY_MENU_ANIM, 15, NULL);
+    } else {
+        SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0,
+                     SWP_NOSIZE | SWP_SHOWWINDOW);
+    }
+    SetCapture(hwnd);
+    SetFocus(hwnd);
+    p.armed = 1;
+
+    MSG msg;
+    int saw_quit = 0;
+    UINT quit_code = 0;
+    while (!p.done && IsWindow(hwnd)) {
+        const BOOL got = GetMessageA(&msg, NULL, 0, 0);
+        if (got <= 0) {
+            if (got == 0) {
+                saw_quit = 1;
+                quit_code = (UINT)msg.wParam;
+            }
+            break;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageA(&msg);
+    }
+    if (IsWindow(hwnd)) {
+        if (p.animating)
+            KillTimer(hwnd, TIMER_TRAY_MENU_ANIM);
+        DestroyWindow(hwnd);
+    }
+    PostMessageA(owner, WM_NULL, 0, 0);
+    if (saw_quit)
+        PostQuitMessage((int)quit_code);
+    return p.result;
+}
+
 static void show_tray_context_menu(HWND hwnd)
 {
-    HMENU menu = CreatePopupMenu();
-    if (!menu)
-        return;
-    AppendMenuA(menu, MF_STRING | (tray_mini_enabled() ? MF_CHECKED : MF_UNCHECKED),
-                ID_TRAY_SHOW_MINI, "Show quick panel");
-    AppendMenuA(menu, MF_STRING | (startup_is_enabled() ? MF_CHECKED : MF_UNCHECKED),
-                ID_TRAY_STARTUP, "Start with Windows");
-    AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
-    AppendMenuA(menu, MF_STRING, ID_TRAY_SETTINGS, "Settings...");
-    AppendMenuA(menu, MF_STRING, ID_QUIT, "Quit");
-    POINT pt;
-    GetCursorPos(&pt);
-    SetForegroundWindow(hwnd);
-    int cmd = (int)TrackPopupMenuEx(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
-                                    pt.x, pt.y, hwnd, NULL);
-    DestroyMenu(menu);
-    PostMessageA(hwnd, WM_NULL, 0, 0);
+    TRAY_MENU_ITEM items[5];
+    memset(items, 0, sizeof(items));
+    items[0].label = "Show quick panel";
+    items[0].id = ID_TRAY_SHOW_MINI;
+    items[0].checked = tray_mini_enabled();
+    items[0].enabled = 1;
+    items[1].label = "Start with Windows";
+    items[1].id = ID_TRAY_STARTUP;
+    items[1].checked = startup_is_enabled();
+    items[1].enabled = 1;
+    items[2].separator = 1;
+    items[3].label = "Settings...";
+    items[3].id = ID_TRAY_SETTINGS;
+    items[3].enabled = 1;
+    items[4].label = "Quit";
+    items[4].id = ID_QUIT;
+    items[4].enabled = 1;
+    const int cmd = show_tray_popup_menu(hwnd, items, 5);
     if (cmd == ID_TRAY_SHOW_MINI)
         tray_mini_set(!tray_mini_enabled());
     else if (cmd == ID_TRAY_STARTUP)

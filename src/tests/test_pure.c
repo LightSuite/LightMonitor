@@ -734,6 +734,29 @@ static int test_ui_scale(void)
             EXPECT(MulDiv(UI_SETTINGS_W, dpis[i], 96) == cws[i]);
             EXPECT(MulDiv(UI_SETTINGS_H, dpis[i], 96) == chs[i]);
         }
+        /* Tray popup placement uses monitor bounds and an 8 px safe guard:
+         * cursor on the bottom-right taskbar opens left/up with its bottom at
+         * the cursor y (in front of the taskbar), clamped to monitor bounds. */
+        {
+            const RECT bounds = { 0, 0, 1920, 1080 };
+            int mx = 0, my = 0;
+            POINT taskbar = { 1900, 1060 };
+            tray_menu_place(&bounds, 220, 180, taskbar, 8, &mx, &my);
+            EXPECT(mx == 1900 - 220);
+            EXPECT(my == 1060 - 180);
+            POINT top_left = { 2, 2 };
+            tray_menu_place(&bounds, 220, 180, top_left, 8, &mx, &my);
+            EXPECT(mx == 8);
+            EXPECT(my == 8);
+            POINT mid = { 900, 500 };
+            tray_menu_place(&bounds, 220, 180, mid, 8, &mx, &my);
+            EXPECT(mx == 900);
+            EXPECT(my == 500);
+            POINT bottom_edge = { 100, 1078 };
+            tray_menu_place(&bounds, 220, 300, bottom_edge, 8, &mx, &my);
+            EXPECT(mx == 100);
+            EXPECT(my == 1080 - 8 - 300);
+        }
     }
     return ok;
 }
@@ -764,9 +787,13 @@ static int test_ui_icons(void)
     load_theme_mode(0);
     EXPECT(T.thumb_edge == RGB(204, 204, 204));
     EXPECT(T.accent_hover != 0);
+    EXPECT(T.menu_bg != 0 && T.menu_text != 0 && T.menu_hover != 0);
+    EXPECT(T.menu_check == T.accent);
     load_theme_mode(1);
     EXPECT(T.thumb_edge == T.border);
     EXPECT(T.accent_hover != 0);
+    EXPECT(T.menu_bg != 0 && T.menu_text != 0 && T.menu_hover != 0);
+    EXPECT(T.menu_check == T.accent);
     return ok;
 }
 
