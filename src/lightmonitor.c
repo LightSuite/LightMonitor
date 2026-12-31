@@ -5092,6 +5092,11 @@ static LRESULT CALLBACK tray_menu_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     if (!p)
         return DefWindowProcA(hwnd, msg, wp, lp);
     switch (msg) {
+    case WM_NCHITTEST:
+        return HTCLIENT;
+    case WM_SETCURSOR:
+        SetCursor(LoadCursorA(NULL, IDC_ARROW));
+        return TRUE;
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT: {
