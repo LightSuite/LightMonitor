@@ -5256,6 +5256,10 @@ static int show_tray_popup_menu(HWND owner, const TRAY_MENU_ITEM *items, int cou
                                 owner, NULL, GetModuleHandleA(NULL), &p);
     if (!hwnd)
         return 0;
+    /* Native Win11 rounded corners + soft DWM shadow (same smooth contour as
+     * the rest of the Light family popups; fallback is the painted canvas). */
+    dwm_set(hwnd, 33, 2); /* DWMWA_WINDOW_CORNER_PREFERENCE = ROUND */
+    dwm_set(hwnd, 34, (DWORD)T.menu_border); /* DWMWA_BORDER_COLOR */
 
     BOOL anim_enabled = TRUE;
     if (!SystemParametersInfoA(SPI_GETCLIENTAREAANIMATION, 0, &anim_enabled, 0))
