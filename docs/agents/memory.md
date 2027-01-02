@@ -1,5 +1,6 @@
 # Agent Memory - LightMonitor
 
+2027-01-01 | Tray popup/flyout cursor fix | tray_menu_proc WM_MOUSEMOVE + after SetCapture in tray menu and tray flyout pin IDC_ARROW (captured input suppresses WM_SETCURSOR, inheriting stale wait/resize cursor); TESTS_OK passed=13, BUILD_OK | pending
 2026-12-31 | Release v1.4.8 | Bumped 1.4.8 (`app_version.h`, `src\app.manifest`, `src\setup\setup.manifest`); release-local-run full build TESTS_OK passed=13 / BUILD_OK, zip sha `936d00db…0319`, setup sha `d73e93a8…d376`; setup `--unattended --no-launch` installed hash `217829FD4EB4E0B62786025299339390ABBD66F266A87D2D3D16B1D66C6F082A` == build, relaunched PIDs 18748/19640; GitHub release v1.4.8 published | pending
 2026-12-31 | Issue #7 tray menu cursor guard | tray_menu_proc returns HTCLIENT on WM_NCHITTEST and forces IDC_ARROW on WM_SETCURSOR (matches tray flyout guards); TESTS_OK passed=13, release-local 1.4.7, installed hash 5A7482E300193627D200A28E2810311A99DD821D3080E99F9BF829E8A0D432CA == build, PIDs 20028/9340 | pending
 

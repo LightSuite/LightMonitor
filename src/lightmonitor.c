@@ -4841,6 +4841,8 @@ static int show_tray_flyout(HWND owner, POINT anchor)
     SetForegroundWindow(hwnd);
     SetFocus(hwnd);
     SetCapture(hwnd);
+    /* Captured windows receive no WM_SETCURSOR: pin the arrow explicitly. */
+    SetCursor(LoadCursorA(NULL, IDC_ARROW));
     f.armed = 1;
     SetTimer(hwnd, TIMER_FLYOUT_WATCH, 200, NULL);
     InvalidateRect(hwnd, NULL, FALSE);
@@ -5130,6 +5132,8 @@ static LRESULT CALLBACK tray_menu_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         }
         return 0;
     case WM_MOUSEMOVE: {
+        /* Mouse capture suppresses WM_SETCURSOR; keep the popup arrow pinned. */
+        SetCursor(LoadCursorA(NULL, IDC_ARROW));
         POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         const int idx = tray_menu_item_at(p, pt);
         const int hover = idx >= 0 && p->items[idx].enabled ? idx : -1;
@@ -5287,6 +5291,8 @@ static int show_tray_popup_menu(HWND owner, const TRAY_MENU_ITEM *items, int cou
     }
     SetCapture(hwnd);
     SetFocus(hwnd);
+    /* Captured windows receive no WM_SETCURSOR: pin the arrow explicitly. */
+    SetCursor(LoadCursorA(NULL, IDC_ARROW));
     p.armed = 1;
 
     MSG msg;
